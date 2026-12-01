@@ -370,7 +370,6 @@ def find_using_photutils(
     for k, v in default_keys.items():
         if v is not None:
             tbl.rename_column(v, k)
-    tbl.sort("maxvals", reverse=True)
 
     ## photutils seems to return nan sometimes
     mask = ~np.isnan(tbl["xcen"]) & ~np.isnan(tbl["ycen"])
@@ -378,7 +377,10 @@ def find_using_photutils(
     tbl = tbl[mask]
     ix, iy = [np.floor(tbl[k] + 0.5).astype(int) for k in ("xcen", "ycen")]
     tbl["sigvals"] = Tmap[iy, ix] / signoise[iy, ix]
-
+    ## ignore nan or inf significance
+    tbl = tbl[np.isfinite(tbl["sigvals"])]
+    tbl.sort("sigvals", reverse=True)
+    
     # populate output dictionary
     groups["n_detected"] = len(tbl)
     for k in groups:
