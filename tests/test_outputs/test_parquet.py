@@ -74,11 +74,17 @@ def test_create_sifter_lightcurve_filters_noise(output, candidate, include_noise
     assert lightcurve["measurement_id"].tolist() == expected_ids
 
 
-def test_output_writes_parquet_files(tmp_path, output, candidate):
+@pytest.mark.parametrize("populated", [True, False])
+def test_output_writes_parquet_files(tmp_path, output, candidate, populated):
     map_id = uuid7.create()
+    forced = [candidate] if populated else []
+    transient = candidate.model_copy(
+        update={"measurement_id": uuid7.create(), "flags": ["wide_fit"]}
+    )
+    sifted = [transient] if populated else []
     output.output(
-        forced_photometry_candidates=[candidate],
-        sifter_result=SifterResult([], [], []),
+        forced_photometry_candidates=forced,
+        sifter_result=SifterResult([], sifted, []),
         map_name="test_map",
         mapcat_id=map_id,
     )
@@ -86,8 +92,16 @@ def test_output_writes_parquet_files(tmp_path, output, candidate):
     sources = pd.read_parquet(tmp_path / f"{map_id}_sources.parquet")
     lightcurve = pd.read_parquet(tmp_path / f"{map_id}_lightcurves.parquet")
     cutouts = pd.read_parquet(tmp_path / f"{map_id}_cutouts.parquet")
-    assert len(sources) == len(lightcurve) == len(cutouts) == 1
-    assert sources.iloc[0]["source_id"] == candidate.source_id
-    assert lightcurve.iloc[0]["flux"] == pytest.approx(42.0)
-    assert cutouts.iloc[0]["measurement_id"] == lightcurve.iloc[0]["measurement_id"]
-    assert cutouts.iloc[0]["units"] == "mJy"
+    assert len(sources) == len(cutouts) == len(forced)
+    assert len(lightcurve) == len(forced) + len(sifted)
+    for frame in (lightcurve, cutouts):
+        for column in ("flags", "flag_overrides"):
+            assert frame[column].dtype == "uint32"
+            assert frame[column].eq(0).all()
+    if populated:
+        assert sources.iloc[0]["source_id"] == candidate.source_id
+        assert lightcurve.iloc[0]["flux"] == pytest.approx(42.0)
+        assert lightcurve.iloc[0]["extra"] is None
+        assert list(lightcurve.iloc[1]["extra"]["flags"]) == ["wide_fit"]
+        assert cutouts.iloc[0]["measurement_id"] == lightcurve.iloc[0]["measurement_id"]
+        assert cutouts.iloc[0]["units"] == "mJy"

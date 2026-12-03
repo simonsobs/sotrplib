@@ -5,8 +5,10 @@ ingested into lightcurvedb by an external process.
 
 import datetime
 import itertools
+from collections.abc import Iterable
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from astropy.time import TimezoneInfo
 from structlog import get_logger
@@ -95,7 +97,7 @@ class ParquetOutput(SourceOutput):
         return df
 
     def create_lightcurves(
-        self, measured: list[MeasuredSource], map_id: UUID7 | None
+        self, measured: Iterable[MeasuredSource], map_id: UUID7 | None
     ) -> pd.DataFrame:
         """
         Create a DataFrame of flux data from the measured sources.
@@ -132,6 +134,7 @@ class ParquetOutput(SourceOutput):
                     else None,
                     "module": data.array,
                     "map_id": map_id,
+                    "extra": {"flags": data.flags} if data.flags else None,
                 }
             )
 
@@ -146,8 +149,6 @@ class ParquetOutput(SourceOutput):
         Create a DataFrame of flux data from the sifter data.
         """
 
-        output_data = []
-
         to_chain = []
 
         if self.output_source_candidates:
@@ -159,41 +160,7 @@ class ParquetOutput(SourceOutput):
         if self.output_noise_candidates:
             to_chain.append(sifter_result.noise_candidates)
 
-        for data in itertools.chain(*to_chain):
-            if data.flux is None:
-                continue
-
-            output_data.append(
-                {
-                    "ra": data.ra.to_value("deg"),
-                    "dec": data.dec.to_value("deg"),
-                    "ra_uncertainty": data.err_ra.to_value("deg")
-                    if data.err_ra is not None
-                    else None,
-                    "dec_uncertainty": data.err_dec.to_value("deg")
-                    if data.err_dec is not None
-                    else None,
-                    "source_id": data.source_id,
-                    "name": data.catalog_name,
-                    "flux": data.flux.to_value("mJy"),
-                    "flux_err": data.err_flux.to_value("mJy")
-                    if data.err_flux is not None
-                    else None,
-                    "time": data.observation_mean_time.to_datetime(timezone=UTC)
-                    if data.observation_mean_time is not None
-                    else None,
-                    "measurement_id": data.measurement_id,
-                    "frequency": int(data.frequency.to_value("GHz"))
-                    if data.frequency is not None
-                    else None,
-                    "module": data.array,
-                    "map_id": map_id,
-                }
-            )
-
-        df = pd.DataFrame.from_dict(output_data, orient="columns")
-
-        return df
+        return self.create_lightcurves(itertools.chain(*to_chain), map_id)
 
     def create_cutouts(
         self, measured: list[MeasuredSource], map_id: UUID7 | None
@@ -257,7 +224,7 @@ class ParquetOutput(SourceOutput):
         )
         combined_df = pd.concat(
             [output_lightcurves, output_sifter_lightcurves], ignore_index=True
-        )
+        ).assign(flags=np.uint32(0), flag_overrides=np.uint32(0))
         combined_df.to_parquet(
             self._lightcurve_filename(map_id=mapcat_id, map_name=map_name),
             index="measurement_id",
@@ -265,7 +232,7 @@ class ParquetOutput(SourceOutput):
 
         output_cutouts = self.create_cutouts(
             forced_photometry_candidates, map_id=mapcat_id
-        )
+        ).assign(flags=np.uint32(0), flag_overrides=np.uint32(0))
         output_cutouts.to_parquet(
             self._cutout_filename(map_id=mapcat_id, map_name=map_name),
             index="measurement_id",
