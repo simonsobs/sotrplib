@@ -134,7 +134,10 @@ class ParquetOutput(SourceOutput):
                     else None,
                     "module": data.array,
                     "map_id": map_id,
-                    "extra": {"flags": data.flags} if data.flags else None,
+                    # Flag values as strings, for example forced.wide_fit.
+                    "extra": {"flags": [str(f) for f in data.flags]}
+                    if data.flags
+                    else None,
                 }
             )
 

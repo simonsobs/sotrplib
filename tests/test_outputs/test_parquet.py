@@ -7,6 +7,7 @@ import pytest
 import uuid7
 from astropy.time import TimezoneInfo
 
+from sotrplib.flags import ForcedPhotometryFlag
 from sotrplib.outputs.parquet import ParquetOutput
 from sotrplib.sifter.core import SifterResult
 
@@ -79,8 +80,9 @@ def test_output_writes_parquet_files(tmp_path, output, candidate, populated):
     map_id = uuid7.create()
     forced = [candidate] if populated else []
     transient = candidate.model_copy(
-        update={"measurement_id": uuid7.create(), "flags": ["wide_fit"]}
+        update={"measurement_id": uuid7.create(), "flags": []}, deep=True
     )
+    transient.add_flag(ForcedPhotometryFlag(code="wide_fit"))
     sifted = [transient] if populated else []
     output.output(
         forced_photometry_candidates=forced,
@@ -102,6 +104,6 @@ def test_output_writes_parquet_files(tmp_path, output, candidate, populated):
         assert sources.iloc[0]["source_id"] == candidate.source_id
         assert lightcurve.iloc[0]["flux"] == pytest.approx(42.0)
         assert lightcurve.iloc[0]["extra"] is None
-        assert list(lightcurve.iloc[1]["extra"]["flags"]) == ["wide_fit"]
+        assert list(lightcurve.iloc[1]["extra"]["flags"]) == ["forced.wide_fit"]
         assert cutouts.iloc[0]["measurement_id"] == lightcurve.iloc[0]["measurement_id"]
         assert cutouts.iloc[0]["units"] == "mJy"
