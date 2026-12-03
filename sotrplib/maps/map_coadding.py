@@ -9,6 +9,7 @@ from pixell import enmap
 from structlog.types import FilteringBoundLogger
 from uuid7 import UUID as UUID7
 
+from sotrplib.flags import MapFlag
 from sotrplib.maps.core import (
     CoaddedIntensityAndInverseVarianceMap,
     CoaddedRhoKappaMap,
@@ -18,6 +19,12 @@ from sotrplib.maps.preprocessor import MapPreprocessor
 
 # An SO LAT optics tube name: letters and then digits, for example i1 or o6.
 _ARRAY_TOKEN_RE = re.compile(r"[a-zA-Z]+\d+")
+
+
+def _add_input_flags(coadd: ProcessableMap, input_map: ProcessableMap) -> None:
+    """A coadd gets the flags of its input maps."""
+    for flag in input_map.flags:
+        coadd.add_flag(flag)
 
 
 def _combined_array_label(input_maps: list[ProcessableMap]) -> str | None:
@@ -224,16 +231,19 @@ class RhoKappaMapCoadder(MapCoadder):
             frequency=freq,
             array=arr,
         )
+        _add_input_flags(coadd, base_map)
 
         if len(valid_input_maps) == 1:
             self.log.warning(
                 "rhokappamapcoadder.coadd.single_map_warning", n_maps_coadded=1
             )
+            coadd.add_flag(MapFlag(code="single_map_coadd"))
             n_maps = 1
             return coadd
 
         for sourcemap in valid_input_maps[1:]:
             sourcemap.build()
+            _add_input_flags(coadd, sourcemap)
             self.log.info(
                 "rhokappamapcoadder.source_map.built",
                 map_start_time=sourcemap.observation_start,
@@ -511,10 +521,12 @@ class IntensityMapCoadder(MapCoadder):
             frequency=freq,
             array=arr,
         )
+        _add_input_flags(coadd, base_map)
 
         if len(valid_input_maps) > 1:
             for sourcemap in valid_input_maps[1:]:
                 sourcemap.build()
+                _add_input_flags(coadd, sourcemap)
                 self.log.info(
                     "intensitymapcoadder.source_map.built",
                     map_start_time=sourcemap.observation_start,
@@ -556,6 +568,7 @@ class IntensityMapCoadder(MapCoadder):
             self.log.warning(
                 "intensitymapcoadder.coadd.single_map_warning", n_maps_coadded=1
             )
+            coadd.add_flag(MapFlag(code="single_map_coadd"))
 
         with np.errstate(divide="ignore", invalid="ignore"):
             coadded_intensity = coadd.intensity / coadd.inverse_variance

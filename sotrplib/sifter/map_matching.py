@@ -34,6 +34,7 @@ from scipy.special import gammaln, ndtri_exp
 from scipy.stats import chi2
 from structlog.types import FilteringBoundLogger
 
+from sotrplib.flags import MapFlag
 from sotrplib.sifter.core import SifterResult
 from sotrplib.sources.sources import MeasuredSource
 
@@ -61,6 +62,8 @@ class MapResult:
     "True if the map came from mapcat, i.e. has a processing status to close."
     map_type: str = "depth1_map"
     "The map's mapcat map_type, for its processing status (depth-1 map or coadd)."
+    flags: list[MapFlag] = field(default_factory=list)
+    "Flags of the map. Each measurement of the result also has these."
 
 
 @dataclass

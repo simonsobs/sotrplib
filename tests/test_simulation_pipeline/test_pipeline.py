@@ -11,7 +11,9 @@ import numpy as np
 import pytest
 from astropy import units as u
 
+from sotrplib.flags import MapFlag
 from sotrplib.handlers.basic import PipelineRunner
+from sotrplib.maps.pointing import ConstantPointingOffset
 from sotrplib.maps.preprocessor import MapPreprocessor
 from sotrplib.outputs.core import (
     JSONMapMatchOutput,
@@ -564,3 +566,44 @@ def test_runner_releases_map_made_by_preprocessor(empty_map):
     (new_map,) = preprocessor.new_maps
     assert not any(isinstance(v, np.ndarray) for v in vars(new_map).values())
     assert not any(isinstance(v, np.ndarray) for v in vars(empty_map).values())
+
+
+class _GalaxyMaskFails(MapPreprocessor):
+    def preprocess(self, input_map):
+        input_map.add_flag(MapFlag(code="mask_not_applied", detail="galaxy"))
+        return input_map
+
+
+def test_pipeline_map_flags_go_on_each_measurement(
+    tmp_path, map_with_sources: tuple[SimulatedMap, list[RegisteredSource]]
+):
+    new_map, sources = map_with_sources
+    runner = PipelineRunner(
+        map_coadder=None,
+        source_catalogs=[RegisteredSourceCatalog(sources=sources)],
+        source_injector=None,
+        preprocessors=[_GalaxyMaskFails()],
+        pointing_provider=None,
+        ## no pointing sources: the pointing model has no sources
+        pointing_residual_model=ConstantPointingOffset(),
+        postprocessors=None,
+        source_simulators=None,
+        forced_photometry=TwoDGaussianFitter(mode="lmfit"),
+        source_subtractor=None,
+        blind_search=SigmaClipBlindSearch(),
+        sifter=DefaultSifter(),
+        source_outputs=[PickleSerializer(directory=tmp_path)],
+        map_outputs=None,
+        map_matcher=MultiArrayMapMatcher(min_arrays=1),
+    )
+
+    results = runner.run([copy.deepcopy(new_map)])
+
+    expected = {
+        MapFlag(code="mask_not_applied", detail="galaxy"),
+        MapFlag(code="pointing_not_corrected"),
+    }
+    forced, sifter_result = results[0]
+    assert forced
+    for source in forced + sifter_result.source_candidates:
+        assert expected <= set(source.flags)

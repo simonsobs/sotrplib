@@ -1,3 +1,4 @@
+import itertools
 from typing import Iterable
 
 import numpy as np
@@ -7,6 +8,7 @@ from astropy.time import Time
 from mapcat.pointing.const import ConstantPointingModel
 from mapcat.pointing.poly import PolynomialPointingModel
 
+from sotrplib.flags import MapFlag
 from sotrplib.maps.core import ProcessableMap
 from sotrplib.maps.database import save_pointing_model, set_processing_end
 from sotrplib.maps.map_coadding import EmptyMapCoadder, MapCoadder
@@ -116,6 +118,7 @@ class BaseRunner:
         self.profilable_task(input_map.build)()
         output_map = input_map
         if not np.any(output_map.hits > 0):
+            input_map.add_flag(MapFlag(code="no_hits"))
             if input_map._parent_database is not None:
                 self.profilable_task(set_processing_end)(
                     input_map.mapcat_id, map_type=input_map.map_type
@@ -224,6 +227,8 @@ class BaseRunner:
                 self.profilable_task(input_map.finalize)()
             else:
                 return None
+            if getattr(input_map, "time_mean", None) is None:
+                input_map.add_flag(MapFlag(code="no_time_map"))
 
             injected_sources, input_map = self.profilable_task(
                 self.source_injector.inject
@@ -245,6 +250,10 @@ class BaseRunner:
                 pointing_model, pointing_model_stats = self.profilable_task(
                     self.pointing_residual_model.build_model
                 )(pointing_sources=pointing_sources)
+                if not pointing_model_stats.n_sources and not isinstance(
+                    self.pointing_residual_model, EmptyPointingOffset
+                ):
+                    input_map.add_flag(MapFlag(code="pointing_not_corrected"))
                 # The key of the pointing-residual table is the depth-1
                 # map_id. Thus, do not save the model of a coadd.
                 if (
@@ -281,6 +290,16 @@ class BaseRunner:
             for output in self.map_outputs:
                 self.profilable_task(output.output)(input_map=input_map)
 
+            for source in itertools.chain(
+                forced_photometry_candidates,
+                pointing_sources,
+                sifter_result.source_candidates,
+                sifter_result.transient_candidates,
+                sifter_result.noise_candidates,
+            ):
+                for flag in input_map.flags:
+                    source.add_flag(flag)
+
             result = MapResult(
                 map_name=input_map.map_name,
                 mapcat_id=input_map.mapcat_id,
@@ -293,6 +312,7 @@ class BaseRunner:
                 pointing_sources=pointing_sources,
                 injected_sources=injected_sources,
                 from_database=input_map._parent_database is not None,
+                flags=list(input_map.flags),
             )
             # A preprocessor can make a new map. Reference cycles can keep it in
             # memory after this method, thus remove its arrays here.

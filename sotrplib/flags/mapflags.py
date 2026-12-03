@@ -24,6 +24,11 @@ class MapFlag(Flag):
             severity=Severity.WARNING,
             description="The map has no time map. Source times use the map mean time.",
         ),
+        "no_time_offset": FlagDefinition(
+            severity=Severity.WARNING,
+            description="The time maps are relative and the start time is not known. "
+            "Source times are not absolute.",
+        ),
         "units_from_config": FlagDefinition(
             severity=Severity.WARNING,
             description="BUNIT is not usable. The map uses the configured units.",

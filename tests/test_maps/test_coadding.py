@@ -7,6 +7,7 @@ from astropy.coordinates import SkyCoord
 from astropy.time import Time, TimeDelta
 from pixell import enmap
 
+from sotrplib.flags import MapFlag
 from sotrplib.maps.core import (
     CoaddedRhoKappaMap,
     IntensityAndInverseVarianceMap,
@@ -716,3 +717,34 @@ def test_map_type_distinguishes_depth1_maps_from_coadds(separate_map_set_1):
         frequency="f090",
     )
     assert coadd.map_type == "coadd"
+
+
+@pytest.mark.parametrize("coadder_class", [IntensityMapCoadder, RhoKappaMapCoadder])
+def test_single_map_coadd_flags(separate_map_set_1, coadder_class):
+    start_time = Time("2025-10-10", format="iso")
+    if coadder_class is IntensityMapCoadder:
+        input_map = IntensityAndInverseVarianceMap(
+            intensity_filename=separate_map_set_1["map"],
+            inverse_variance_filename=separate_map_set_1["ivar"],
+            time_filename=separate_map_set_1["time"],
+            frequency="f090",
+            start_time=start_time,
+            end_time=start_time + TimeDelta(3600, format="sec"),
+        )
+    else:
+        input_map = RhoAndKappaMap(
+            rho_filename=separate_map_set_1["rho"],
+            kappa_filename=separate_map_set_1["kappa"],
+            time_filename=separate_map_set_1["time"],
+            frequency="f090",
+            start_time=start_time,
+            end_time=start_time + TimeDelta(3600, format="sec"),
+        )
+    input_map.add_flag(MapFlag(code="units_from_config", detail="uK_CMB"))
+
+    coadd = coadder_class(frequencies=["f090"]).coadd(input_maps=[input_map])[0]
+
+    assert MapFlag(code="single_map_coadd") in coadd.flags
+    ## the coadd gets the flags of its input maps
+    assert MapFlag(code="units_from_config", detail="uK_CMB") in coadd.flags
+    assert MapFlag(code="single_map_coadd") not in input_map.flags
