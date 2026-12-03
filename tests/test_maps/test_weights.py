@@ -8,9 +8,6 @@ from pixell import enmap
 from sotrplib.flags import MapFlag, Severity
 from sotrplib.maps.core import RhoAndKappaMap
 from sotrplib.maps.weights import (
-    POOR_WEIGHTS_CENTER,
-    POOR_WEIGHTS_EXTENDED,
-    POOR_WEIGHTS_LOCAL,
     PoorWeightsCriteria,
     get_weight_thresholds,
     poor_weights_check,
@@ -56,14 +53,14 @@ def test_clean_source_not_flagged(weights):
 def test_center_pixel_flagged(weights):
     y, x = center(weights)
     weights[y, x] = 0.0
-    assert flag_at(weights, y, x) == POOR_WEIGHTS_CENTER
+    assert flag_at(weights, y, x) == MapFlag(code="poor_weights_center")
 
 
 def test_local_box_flagged(weights):
     y, x = center(weights)
     ## low-weight strip covering ~5/11 of the local box, but not the center pixel
     weights[y - 5 : y + 6, x + 1 : x + 6] = 1e-3
-    assert flag_at(weights, y, x) == POOR_WEIGHTS_LOCAL
+    assert flag_at(weights, y, x) == MapFlag(code="poor_weights_local")
 
 
 def test_extended_box_flagged(weights):
@@ -72,13 +69,13 @@ def test_extended_box_flagged(weights):
     ## but outside the local box
     weights[y - 20 : y + 21, x + 6 : x + 21] = 1e-3
     weights[y - 20 : y + 21, x - 20 : x - 10] = 1e-3
-    assert flag_at(weights, y, x) == POOR_WEIGHTS_EXTENDED
+    assert flag_at(weights, y, x) == MapFlag(code="poor_weights_extended")
 
 
 def test_nan_weights_count_as_low(weights):
     y, x = center(weights)
     weights[y - 5 : y + 6, x + 1 : x + 6] = np.nan
-    assert flag_at(weights, y, x) == POOR_WEIGHTS_LOCAL
+    assert flag_at(weights, y, x) == MapFlag(code="poor_weights_local")
 
 
 def test_source_near_edge_uses_clipped_box(weights):
@@ -89,9 +86,8 @@ def test_source_near_edge_uses_clipped_box(weights):
 def test_source_off_map_flagged(weights):
     thresholds = get_weight_thresholds(weights, CRITERIA)
     off_map = SkyCoord(ra=30 * u.deg, dec=30 * u.deg)
-    assert (
-        poor_weights_check(weights, off_map, CRITERIA, thresholds)
-        == POOR_WEIGHTS_CENTER
+    assert poor_weights_check(weights, off_map, CRITERIA, thresholds) == MapFlag(
+        code="poor_weights_center"
     )
 
 
@@ -127,8 +123,6 @@ def test_finalize_keeps_kappa_as_weights(separate_map_set_1):
         _ = input_map.kappa
 
 
-def test_check_returns_warning_map_flags():
-    for flag in (POOR_WEIGHTS_CENTER, POOR_WEIGHTS_LOCAL, POOR_WEIGHTS_EXTENDED):
-        assert isinstance(flag, MapFlag)
-        assert flag.severity == Severity.WARNING
-        assert str(flag).startswith("map.poor_weights_")
+@pytest.mark.parametrize("code", ["center", "local", "extended"])
+def test_poor_weights_flags_are_map_warnings(code):
+    assert MapFlag(code=f"poor_weights_{code}").severity == Severity.WARNING

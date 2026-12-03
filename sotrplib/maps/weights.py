@@ -16,10 +16,6 @@ from pydantic import BaseModel
 
 from sotrplib.flags import MapFlag
 
-POOR_WEIGHTS_CENTER = MapFlag(code="poor_weights_center")
-POOR_WEIGHTS_LOCAL = MapFlag(code="poor_weights_local")
-POOR_WEIGHTS_EXTENDED = MapFlag(code="poor_weights_extended")
-
 
 class PoorWeightsCriteria(BaseModel):
     """
@@ -107,13 +103,13 @@ def poor_weights_check(
     ny, nx = weights.shape
     pix = weights.sky2pix([position.dec.to_value(u.rad), position.ra.to_value(u.rad)])
     if not np.all(np.isfinite(pix)):
-        return POOR_WEIGHTS_CENTER
+        return MapFlag(code="poor_weights_center")
     y, x = int(np.round(pix[0])), int(np.round(pix[1]))
     if not (0 <= y < ny and 0 <= x < nx):
-        return POOR_WEIGHTS_CENTER
+        return MapFlag(code="poor_weights_center")
 
     if not weights[y, x] > thresholds.center:
-        return POOR_WEIGHTS_CENTER
+        return MapFlag(code="poor_weights_center")
 
     pixel_size = abs(weights.wcs.wcs.cdelt[1]) * u.deg
 
@@ -122,7 +118,7 @@ def poor_weights_check(
         _low_fraction(weights, y, x, local_pix, thresholds.local)
         >= criteria.local_fraction
     ):
-        return POOR_WEIGHTS_LOCAL
+        return MapFlag(code="poor_weights_local")
 
     extended_pix = int(
         np.round((criteria.extended_half_width / pixel_size).to_value(""))
@@ -131,6 +127,6 @@ def poor_weights_check(
         _low_fraction(weights, y, x, extended_pix, thresholds.extended)
         >= criteria.extended_fraction
     ):
-        return POOR_WEIGHTS_EXTENDED
+        return MapFlag(code="poor_weights_extended")
 
     return None

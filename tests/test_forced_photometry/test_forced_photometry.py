@@ -7,7 +7,7 @@ from pixell import enmap
 
 from sotrplib.flags import ForcedPhotometryFlag
 from sotrplib.maps.maps import make_model_source_map
-from sotrplib.maps.weights import POOR_WEIGHTS_CENTER, PoorWeightsCriteria
+from sotrplib.maps.weights import PoorWeightsCriteria
 from sotrplib.sims.maps import SimulatedMap, SimulationParameters
 from sotrplib.sims.sources.core import (
     RandomSourceSimulation,
@@ -459,7 +459,6 @@ def test_lmfit_poor_weights_flagged(map_with_single_source):
     results = forced_photometry.force(input_map=input_map, catalogs=[_catalog(sources)])
 
     assert len(results) == 1
-    assert POOR_WEIGHTS_CENTER in results[0].flags
     assert results[0].has_flag("map.poor_weights_center")
     ## flag only; the fit is still done
     assert not results[0].fit_failed
