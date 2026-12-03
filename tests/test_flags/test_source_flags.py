@@ -1,7 +1,6 @@
 import pickle
 import warnings
 
-import pytest
 from astropy import units as u
 
 from sotrplib.flags import BlindSearchFlag, ForcedPhotometryFlag, MapFlag
@@ -32,16 +31,9 @@ def test_add_flag_ignores_duplicate():
     assert source.has_flag("forced.wide_fit")
 
 
-def test_deprecated_fit_failed_argument():
-    with pytest.warns(DeprecationWarning):
-        source = _source(fit_failed=True, fit_failure_reason="old reason")
-    assert source.fit_failed
-    assert source.flags == [
-        ForcedPhotometryFlag(code="fit_failed", detail="old reason")
-    ]
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        assert not _source(fit_failed=False).fit_failed
+def test_fit_failed_argument_is_ignored():
+    ## fit_failed is computed from flags; model_dump output must reload
+    assert not _source(fit_failed=True).fit_failed
 
 
 def test_dump_round_trip_keeps_flags_without_warning():

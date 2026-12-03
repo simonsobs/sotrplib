@@ -1,5 +1,4 @@
-import warnings
-from typing import Any, Literal, Optional
+from typing import Literal, Optional
 
 import numpy as np
 import structlog
@@ -13,16 +12,12 @@ from pydantic import (
     BaseModel,
     Field,
     PrivateAttr,
-    TypeAdapter,
     computed_field,
-    model_validator,
 )
 from structlog.types import FilteringBoundLogger
 
 from sotrplib.flags import AnyFlag, Flag, ForcedPhotometryFlag, has_flag, is_bad
 from sotrplib.maps.core import ProcessableMap
-
-_FLAG_LIST = TypeAdapter(list[AnyFlag])
 
 
 class BaseSource(BaseModel):
@@ -191,30 +186,6 @@ class MeasuredSource(RegisteredSource):
     def fit_failed(self) -> bool:
         """True if a forced photometry flag has BAD severity."""
         return is_bad(f for f in self.flags if isinstance(f, ForcedPhotometryFlag))
-
-    @model_validator(mode="before")
-    @classmethod
-    def _deprecated_fit_failed(cls, data: Any) -> Any:
-        # fit_failed and fit_failure_reason are now from flags.
-        if not isinstance(data, dict) or not (
-            "fit_failed" in data or "fit_failure_reason" in data
-        ):
-            return data
-        data = dict(data)
-        failed = data.pop("fit_failed", False)
-        reason = data.pop("fit_failure_reason", None)
-        flags = _FLAG_LIST.validate_python(data.get("flags") or [])
-        bad = is_bad(f for f in flags if isinstance(f, ForcedPhotometryFlag))
-        if failed and not bad:
-            warnings.warn(
-                "MeasuredSource(fit_failed=True) is deprecated. "
-                "Add a ForcedPhotometryFlag to flags.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            flags.append(ForcedPhotometryFlag(code="fit_failed", detail=reason))
-        data["flags"] = flags
-        return data
 
     def set_map(self, input_map: ProcessableMap) -> "MeasuredSource":
         """
