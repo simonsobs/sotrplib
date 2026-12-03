@@ -5,6 +5,7 @@ from astropy.coordinates import SkyCoord
 from astropy.time import Time, TimeDelta
 from pixell import enmap
 
+from sotrplib.flags import MapFlag, Severity
 from sotrplib.maps.core import RhoAndKappaMap
 from sotrplib.maps.weights import (
     POOR_WEIGHTS_CENTER,
@@ -12,7 +13,7 @@ from sotrplib.maps.weights import (
     POOR_WEIGHTS_LOCAL,
     PoorWeightsCriteria,
     get_weight_thresholds,
-    poor_weights_flag,
+    poor_weights_check,
 )
 
 ## 0.5 arcmin pixels: default local box is 11x11 pix, extended box is 41x41 pix.
@@ -44,7 +45,7 @@ def center(weights):
 
 def flag_at(weights, y, x):
     thresholds = get_weight_thresholds(weights, CRITERIA)
-    return poor_weights_flag(weights, pix_to_sky(weights, y, x), CRITERIA, thresholds)
+    return poor_weights_check(weights, pix_to_sky(weights, y, x), CRITERIA, thresholds)
 
 
 def test_clean_source_not_flagged(weights):
@@ -89,7 +90,8 @@ def test_source_off_map_flagged(weights):
     thresholds = get_weight_thresholds(weights, CRITERIA)
     off_map = SkyCoord(ra=30 * u.deg, dec=30 * u.deg)
     assert (
-        poor_weights_flag(weights, off_map, CRITERIA, thresholds) == POOR_WEIGHTS_CENTER
+        poor_weights_check(weights, off_map, CRITERIA, thresholds)
+        == POOR_WEIGHTS_CENTER
     )
 
 
@@ -123,3 +125,10 @@ def test_finalize_keeps_kappa_as_weights(separate_map_set_1):
     assert input_map.weights is kappa
     with pytest.raises(AttributeError):
         _ = input_map.kappa
+
+
+def test_check_returns_warning_map_flags():
+    for flag in (POOR_WEIGHTS_CENTER, POOR_WEIGHTS_LOCAL, POOR_WEIGHTS_EXTENDED):
+        assert isinstance(flag, MapFlag)
+        assert flag.severity == Severity.WARNING
+        assert str(flag).startswith("map.poor_weights_")

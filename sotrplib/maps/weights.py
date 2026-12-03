@@ -1,5 +1,5 @@
 """
-Flag sources that sit on poorly-weighted regions of a map.
+Check if sources sit on poorly-weighted regions of a map.
 
 The weight map is kappa (inverse variance). Thresholds are set per map from
 the distribution of its own valid (finite, positive) weights, so a source is
@@ -14,9 +14,11 @@ from astropydantic import AstroPydanticQuantity
 from pixell.enmap import ndmap
 from pydantic import BaseModel
 
-POOR_WEIGHTS_CENTER = "poor_weights_center"
-POOR_WEIGHTS_LOCAL = "poor_weights_local"
-POOR_WEIGHTS_EXTENDED = "poor_weights_extended"
+from sotrplib.flags import MapFlag
+
+POOR_WEIGHTS_CENTER = MapFlag(code="poor_weights_center")
+POOR_WEIGHTS_LOCAL = MapFlag(code="poor_weights_local")
+POOR_WEIGHTS_EXTENDED = MapFlag(code="poor_weights_extended")
 
 
 class PoorWeightsCriteria(BaseModel):
@@ -88,15 +90,15 @@ def _low_fraction(
     return float(np.mean(~(box > threshold)))
 
 
-def poor_weights_flag(
+def poor_weights_check(
     weights: ndmap,
     position: SkyCoord,
     criteria: PoorWeightsCriteria,
     thresholds: PoorWeightsThresholds,
-) -> str | None:
+) -> MapFlag | None:
     """
-    Return the poor-weights flag for a source at ``position``, or None if it
-    passes all checks.
+    Return the ``map.poor_weights_*`` flag for a source at ``position``, or
+    None if it passes all checks.
 
     Boxes are square in pixels, (2 * half_width + 1) on a side, and are
     clipped at the map edge.

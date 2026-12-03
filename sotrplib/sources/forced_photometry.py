@@ -21,7 +21,7 @@ from sotrplib.maps.core import ProcessableMap
 from sotrplib.maps.weights import (
     PoorWeightsCriteria,
     get_weight_thresholds,
-    poor_weights_flag,
+    poor_weights_check,
 )
 from sotrplib.sources.sources import (
     CrossMatch,
@@ -585,7 +585,7 @@ def gaussian_fit(
         True.
     poor_weights : PoorWeightsCriteria or None, optional
         If given, and the map kept its weights (kappa) map, sources on
-        poorly-weighted regions get a ``poor_weights_*`` flag. The fit is
+        poorly-weighted regions get a ``map.poor_weights_*`` flag. The fit is
         still attempted. If None, no check is done. The default is None.
     wide_fit_fwhm_ratio : float or None, optional
         A fit wider than this, in units of the beam FWHM, gets the wide_fit
@@ -716,12 +716,16 @@ def gaussian_fit(
             continue
 
         if weight_thresholds is not None:
-            weights_flag = poor_weights_flag(
+            weights_flag = poor_weights_check(
                 weights, source_pos, poor_weights, weight_thresholds
             )
             if weights_flag is not None:
-                log.info(f"{preamble}{weights_flag}", source=source_name)
-                forced_source.add_flag(ForcedPhotometryFlag(code=weights_flag))
+                log.info(
+                    f"{preamble}poor_weights",
+                    source=source_name,
+                    flag=str(weights_flag),
+                )
+                forced_source.add_flag(weights_flag)
 
         t_start, t_mean, t_end = input_map.get_pixel_times(pix)
 
