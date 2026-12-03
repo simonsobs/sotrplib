@@ -54,6 +54,7 @@ class LmfitGaussianFitterConfig(ForcedPhotometryConfig):
     min_flux: AstroPydanticQuantity[u.Jy] | None = None
     goodness_of_fit_threshold: float | None = None
     poor_weights: PoorWeightsCriteria | None = None
+    wide_fit_fwhm_ratio: float | None = 3.0
 
     def to_forced_photometry(
         self, log: FilteringBoundLogger | None = None
@@ -69,6 +70,7 @@ class LmfitGaussianFitterConfig(ForcedPhotometryConfig):
             goodness_of_fit_threshold=self.goodness_of_fit_threshold,
             min_flux=self.min_flux,
             poor_weights=self.poor_weights,
+            wide_fit_fwhm_ratio=self.wide_fit_fwhm_ratio,
             log=log,
         )
 

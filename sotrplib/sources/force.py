@@ -12,7 +12,7 @@ from sotrplib.maps.pointing import PointingModel
 from sotrplib.maps.weights import PoorWeightsCriteria
 from sotrplib.source_catalog.core import SourceCatalog
 from sotrplib.sources.core import ForcedPhotometryProvider
-from sotrplib.sources.forced_photometry import gaussian_fit
+from sotrplib.sources.forced_photometry import WIDE_FIT_FWHM_RATIO, gaussian_fit
 from sotrplib.sources.sources import MeasuredSource, RegisteredSource
 from sotrplib.utils.utils import angular_separation, get_fwhm
 
@@ -105,6 +105,7 @@ class TwoDGaussianFitter(ForcedPhotometryProvider):
     near_source_rel_flux_limit: float | None
     min_flux: u.Quantity | None = None
     poor_weights: PoorWeightsCriteria | None = None
+    wide_fit_fwhm_ratio: float | None = WIDE_FIT_FWHM_RATIO
     log: FilteringBoundLogger
 
     def __init__(
@@ -119,6 +120,7 @@ class TwoDGaussianFitter(ForcedPhotometryProvider):
         position_prior_width: float | None = 0.5,
         goodness_of_fit_threshold: float | None = None,
         poor_weights: PoorWeightsCriteria | None = None,
+        wide_fit_fwhm_ratio: float | None = WIDE_FIT_FWHM_RATIO,
         log: FilteringBoundLogger | None = None,
     ):
         """
@@ -158,6 +160,9 @@ class TwoDGaussianFitter(ForcedPhotometryProvider):
         poor_weights : PoorWeightsCriteria | None, optional
             Criteria for flagging sources on poorly-weighted regions of the map
             (default: None, no check).
+        wide_fit_fwhm_ratio : float | None, optional
+            A fit wider than this, in units of the beam FWHM, gets the
+            wide_fit flag (default: 3.0). If None, no check.
         log : FilteringBoundLogger or None, optional
             Logger instance to use (default: None).
         """
@@ -172,6 +177,7 @@ class TwoDGaussianFitter(ForcedPhotometryProvider):
         self.goodness_of_fit_threshold = goodness_of_fit_threshold
         self.min_flux = min_flux
         self.poor_weights = poor_weights
+        self.wide_fit_fwhm_ratio = wide_fit_fwhm_ratio
         self.log = log or get_logger()
 
     def force(
@@ -257,6 +263,7 @@ class TwoDGaussianFitter(ForcedPhotometryProvider):
             flags={"nearby_source": has_nearby_sources},
             goodness_of_fit_threshold=self.goodness_of_fit_threshold,
             poor_weights=self.poor_weights,
+            wide_fit_fwhm_ratio=self.wide_fit_fwhm_ratio,
             log=self.log,
         )
 
