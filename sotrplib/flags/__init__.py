@@ -6,7 +6,7 @@ with a stage prefix, for example ``forced.fit_failed``. Outputs write the
 string value, and lightcurvedb keeps it in ``MeasurementMetadata.flags``.
 """
 
-from .core import Flag, FlagDefinition, Severity, is_bad, max_severity
+from .core import Flag, FlagDefinition, Severity, has_flag, is_bad, max_severity
 from .flags import FLAG_CLASSES, AnyFlag, all_definitions, parse_flag
 from .mapflags import MapFlag
 from .sourceflags import BlindSearchFlag, ForcedPhotometryFlag
@@ -21,6 +21,7 @@ __all__ = [
     "MapFlag",
     "Severity",
     "all_definitions",
+    "has_flag",
     "is_bad",
     "max_severity",
     "parse_flag",

@@ -8,7 +8,11 @@ from sotrplib.flags.core import Flag, FlagDefinition, Severity
 
 
 class MapFlag(Flag):
-    """Flags of a map. Each measurement from the map also gets these."""
+    """
+    Flags from the map. A whole-map flag goes on each measurement from the
+    map. A ``poor_weights_*`` flag goes only on the measurement at that
+    position.
+    """
 
     stage: Literal["map"] = "map"
 
@@ -34,6 +38,18 @@ class MapFlag(Flag):
         "mask_not_applied": FlagDefinition(
             severity=Severity.WARNING,
             description="A configured mask is not applied. detail is the mask name.",
+        ),
+        "poor_weights_center": FlagDefinition(
+            severity=Severity.WARNING,
+            description="The weight at the source pixel is low.",
+        ),
+        "poor_weights_local": FlagDefinition(
+            severity=Severity.WARNING,
+            description="Many pixels near the source have low weights.",
+        ),
+        "poor_weights_extended": FlagDefinition(
+            severity=Severity.WARNING,
+            description="Many pixels in the region around the source have low weights.",
         ),
         "pointing_not_corrected": FlagDefinition(
             severity=Severity.WARNING,

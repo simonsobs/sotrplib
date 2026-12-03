@@ -72,3 +72,9 @@ def max_severity(flags: Iterable[Flag]) -> Severity | None:
 
 def is_bad(flags: Iterable[Flag]) -> bool:
     return max_severity(flags) == Severity.BAD
+
+
+def has_flag(flags: Iterable[Flag], value: "Flag | str") -> bool:
+    """True if a flag has the value (``stage.code``) of ``value``. Ignores ``detail``."""
+    value = value.value if isinstance(value, Flag) else value
+    return any(f.value == value for f in flags)

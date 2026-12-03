@@ -11,16 +11,17 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropydantic import AstroPydanticQuantity
 from numpy.typing import ArrayLike
-from pydantic import BaseModel
+from pydantic import BaseModel, computed_field
 from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 from tqdm import tqdm
 
+from sotrplib.flags import ForcedPhotometryFlag
 from sotrplib.maps.core import ProcessableMap
 from sotrplib.maps.weights import (
     PoorWeightsCriteria,
     get_weight_thresholds,
-    poor_weights_flag,
+    poor_weights_check,
 )
 from sotrplib.sources.sources import (
     CrossMatch,
@@ -52,11 +53,15 @@ class GaussianFitParameters(BaseModel):
     theta: AstroPydanticQuantity[u.deg] | None = None
     theta_err: AstroPydanticQuantity[u.deg] | None = None
     forced_center: bool | None = None
-    failed: bool = False
-    failure_reason: str | None = None
+    failure: ForcedPhotometryFlag | None = None
     chisquared: float | None = None
     reduced_chisquared: float | None = None
     goodness_of_fit: float | None = None
+
+    @computed_field
+    @property
+    def failed(self) -> bool:
+        return self.failure is not None
 
 
 def gaussian_2d(
@@ -322,22 +327,25 @@ class LmFitGaussian2DFitter:
         self.fit_params = GaussianFitParameters()
         if self.model is None:
             self.log.error("lmfit_2d_gaussian.lmfit_not_available")
-            self.fit_params.failed = True
-            self.fit_params.failure_reason = "lmfit_not_available"
+            self.fit_params.failure = ForcedPhotometryFlag(
+                code="fit_failed", detail="lmfit not available"
+            )
             return self.fit_params
 
         try:
             result = lmfit.minimize(self._residual, self.initial_guess)
         except Exception as exc:  # noqa: BLE001
             self.log.error("lmfit_2d_gaussian.fit_failed", error=exc)
-            self.fit_params.failed = True
-            self.fit_params.failure_reason = "lmfit_fit_error"
+            self.fit_params.failure = ForcedPhotometryFlag(
+                code="fit_failed", detail=f"lmfit error: {exc}"
+            )
             return self.fit_params
 
         if not result.success:
             self.log.error("lmfit_2d_gaussian.fit_failed", error=result.message)
-            self.fit_params.failed = True
-            self.fit_params.failure_reason = "lmfit_fit_failed"
+            self.fit_params.failure = ForcedPhotometryFlag(
+                code="fit_failed", detail=result.message
+            )
             return self.fit_params
 
         params = result.params
@@ -432,10 +440,6 @@ class LmFitGaussian2DFitter:
         return self.fit_params
 
 
-## A fit wider than this, in units of the beam FWHM, has the wide_fit flag.
-WIDE_FIT_FWHM_RATIO = 3.0
-
-
 def _fitted_position(
     source: MeasuredSource, fit: GaussianFitParameters
 ) -> tuple[float, float]:
@@ -515,8 +519,9 @@ def gaussian_fit(
     pointing_model: PointingModel | None = None,
     allowable_center_offset: u.Quantity | None = None,
     goodness_of_fit_threshold: float | None = None,
-    flags: dict = {},
+    flags: dict[str, list[bool]] | None = None,
     poor_weights: PoorWeightsCriteria | None = None,
+    wide_fit_fwhm_ratio: float | None = None,
     log: FilteringBoundLogger | None = None,
     debug: bool = False,
 ) -> list[MeasuredSource]:
@@ -524,7 +529,9 @@ def gaussian_fit(
     Fit 2D Gaussian models to a list of registered sources on a map using lmfit.
     The flux of a source is the map value at the fitted position. The fit gives
     the position and the shape. A source with a fit wider than
-    WIDE_FIT_FWHM_RATIO beams, on either axis, has the wide_fit flag.
+    wide_fit_fwhm_ratio beams, on either axis, has the wide_fit flag.
+    Each problem adds a ForcedPhotometryFlag to the source. A source with a
+    BAD flag has fit_failed True.
 
     Parameters
     ----------
@@ -572,14 +579,17 @@ def gaussian_fit(
     goodness_of_fit_threshold : float or None, optional
         If not None, the minimum R^2 value for the fit to be considered successful.
         If None, no R^2 value cut is applied. The default is None.
-    flags : dict, optional
-        Dictionary mapping flag names (str) to boolean lists of length
-        ``len(source_list)``. For each source, all flag names whose list entry
-        is True are attached to the corresponding measured source.
+    flags : dict or None, optional
+        Map of ForcedPhotometryFlag codes to boolean lists of length
+        ``len(source_list)``. Each source gets the flags whose list entry is
+        True.
     poor_weights : PoorWeightsCriteria or None, optional
         If given, and the map kept its weights (kappa) map, sources on
-        poorly-weighted regions get a ``poor_weights_*`` flag. The fit is
+        poorly-weighted regions get a ``map.poor_weights_*`` flag. The fit is
         still attempted. If None, no check is done. The default is None.
+    wide_fit_fwhm_ratio : float or None, optional
+        A fit wider than this, in units of the beam FWHM, gets the wide_fit
+        flag. If None, no check. The default is None.
     log : structlog.types.FilteringBoundLogger or None, optional
         Logger instance used for structured logging. If None, a default logger
         from :func:`structlog.get_logger` is created and used.
@@ -613,10 +623,11 @@ def gaussian_fit(
     ):
         source = source_list[i]
 
-        source_flags = []
-        for flag in flags:
-            if flags[flag][i]:
-                source_flags.append(flag)
+        source_flags = [
+            ForcedPhotometryFlag(code=code)
+            for code, values in (flags or {}).items()
+            if values[i]
+        ]
         ## apply pointing residuals to source position
         source_pos = SkyCoord(ra=source.ra, dec=source.dec)
         if pointing_model is not None:
@@ -632,10 +643,7 @@ def gaussian_fit(
             [source.dec.to(u.rad).value, source.ra.to(u.rad).value]
         )
 
-        ## set default fit to empty parameters and fit_failed.
-        ## once the fit is successfully completed, this will be updated.
         fit = GaussianFitParameters()
-        fit.failed = True
 
         # source_id is the catalog's human-readable name (e.g. "ACT-S
         # J1353.8+0151"), not a stable identifier. The catalog's own unique
@@ -682,8 +690,7 @@ def gaussian_fit(
                 f"{preamble}source_position_has_nan_pix",
                 source=source_name,
             )
-            forced_source.fit_failed = True
-            forced_source.fit_failure_reason = "source_position_has_nan_pix"
+            forced_source.add_flag(ForcedPhotometryFlag(code="nan_at_position"))
             fit_sources.append(forced_source)
             continue
         ## if outside the map; dont attempt to fit it.
@@ -697,9 +704,8 @@ def gaussian_fit(
                 f"{preamble}source_outside_map_bounds_after_pointing_correction",
                 source=source_name,
             )
-            forced_source.fit_failed = True
-            fit.failure_reason = "source_outside_map_bounds"
-            forced_source.fit_failure_reason = "source_outside_map_bounds"
+            fit.failure = ForcedPhotometryFlag(code="outside_map")
+            forced_source.add_flag(fit.failure)
             log.warning(
                 f"{preamble}source_outside_map_bounds",
                 source=source_name,
@@ -710,12 +716,16 @@ def gaussian_fit(
             continue
 
         if weight_thresholds is not None:
-            weights_flag = poor_weights_flag(
+            weights_flag = poor_weights_check(
                 weights, source_pos, poor_weights, weight_thresholds
             )
             if weights_flag is not None:
-                log.info(f"{preamble}{weights_flag}", source=source_name)
-                forced_source.flags.append(weights_flag)
+                log.info(
+                    f"{preamble}poor_weights",
+                    source=source_name,
+                    flag=str(weights_flag),
+                )
+                forced_source.add_flag(weights_flag)
 
         t_start, t_mean, t_end = input_map.get_pixel_times(pix)
 
@@ -733,15 +743,17 @@ def gaussian_fit(
             log.error(
                 f"{preamble}extract_thumbnail_failed", source=source_name, error=e
             )
-            forced_source.fit_failed = True
-            forced_source.fit_failure_reason = "extract_thumbnail_failed"
+            forced_source.add_flag(
+                ForcedPhotometryFlag(code="bad_thumbnail", detail=str(e))
+            )
             fit_sources.append(forced_source)
             continue
 
         if np.any(np.isnan(forced_source.thumbnail)):
             log.warning(f"{preamble}flux_thumb_has_nan", source=source_name)
-            forced_source.fit_failed = True
-            forced_source.fit_failure_reason = "flux_thumb_has_nan"
+            forced_source.add_flag(
+                ForcedPhotometryFlag(code="bad_thumbnail", detail="NaN pixels")
+            )
             fit_sources.append(forced_source)
             continue
 
@@ -769,7 +781,9 @@ def gaussian_fit(
             fitter.initialize_model()
             return fitter.fit()
 
-        force_center = not fit_centroid or "nearby_source" in source_flags
+        force_center = not fit_centroid or forced_source.has_flag(
+            "forced.nearby_source"
+        )
         fit = run_fit(force_center=force_center)
         if fit.failed and fixed_fit_on_failure and not force_center:
             fit = run_fit(force_center=True)
@@ -781,11 +795,12 @@ def gaussian_fit(
             and fit.goodness_of_fit is not None
             and fit.goodness_of_fit < goodness_of_fit_threshold
         ):
-            fit.failed = True
-            fit.failure_reason = "goodness_of_fit_below_threshold"
+            fit.failure = ForcedPhotometryFlag(
+                code="poor_fit", detail=f"goodness_of_fit={fit.goodness_of_fit:.3g}"
+            )
 
-        forced_source.fit_failed = fit.failed
-        forced_source.fit_failure_reason = fit.failure_reason
+        if fit.failure is not None:
+            forced_source.add_flag(fit.failure)
         map_flux = _map_flux_at_fit(input_map, forced_source, fit)
         forced_source.flux = map_flux if map_flux is not None else fit.amplitude
         map_noise = _map_noise_at_fit(input_map, forced_source, fit)
@@ -800,10 +815,11 @@ def gaussian_fit(
             else None
         )
         if (
-            not fit.failed
-            and max(fit.fwhm_ra, fit.fwhm_dec) > WIDE_FIT_FWHM_RATIO * beam_fwhm
+            wide_fit_fwhm_ratio is not None
+            and not fit.failed
+            and max(fit.fwhm_ra, fit.fwhm_dec) > wide_fit_fwhm_ratio * beam_fwhm
         ):
-            forced_source.flags = [*forced_source.flags, "wide_fit"]
+            forced_source.add_flag(ForcedPhotometryFlag(code="wide_fit"))
 
         forced_source.offset_ra = fit.ra_offset
         forced_source.offset_dec = fit.dec_offset
