@@ -7,7 +7,7 @@ import pytest
 import uuid7
 from astropy.time import TimezoneInfo
 
-from sotrplib.flags import ForcedPhotometryFlag
+from sotrplib.flags import BlindSearchFlag, FlagFilter, ForcedPhotometryFlag
 from sotrplib.outputs.parquet import ParquetOutput
 from sotrplib.sifter.core import SifterResult
 
@@ -107,3 +107,44 @@ def test_output_writes_parquet_files(tmp_path, output, candidate, populated):
         assert list(lightcurve.iloc[1]["extra"]["flags"]) == ["forced.wide_fit"]
         assert cutouts.iloc[0]["measurement_id"] == lightcurve.iloc[0]["measurement_id"]
         assert cutouts.iloc[0]["units"] == "mJy"
+
+
+def test_lightcurves_have_flags_in_extra(tmp_path, output, candidate):
+    candidate.add_flag(ForcedPhotometryFlag(code="nearby_source"))
+    map_id = uuid7.create()
+    output.output(
+        forced_photometry_candidates=[candidate],
+        sifter_result=SifterResult([], [], []),
+        map_name="test_map",
+        mapcat_id=map_id,
+    )
+    lightcurve = pd.read_parquet(tmp_path / f"{map_id}_lightcurves.parquet")
+    assert list(lightcurve.iloc[0]["extra"]["flags"]) == ["forced.nearby_source"]
+
+
+def test_flag_filter_applies_to_all_tables(tmp_path, candidate):
+    output = ParquetOutput(
+        directory=tmp_path,
+        flag_filter=FlagFilter(exclude_flags=["forced.wide_fit", "blind.flare"]),
+    )
+    excluded = candidate.model_copy(
+        update={"measurement_id": uuid7.create(), "source_id": "Excluded"},
+        deep=True,
+    )
+    excluded.add_flag(ForcedPhotometryFlag(code="wide_fit"))
+    flare = candidate.model_copy(update={"measurement_id": uuid7.create()}, deep=True)
+    flare.add_flag(BlindSearchFlag(code="flare"))
+    map_id = uuid7.create()
+    output.output(
+        forced_photometry_candidates=[candidate, excluded],
+        sifter_result=SifterResult([], [flare], []),
+        map_name="test_map",
+        mapcat_id=map_id,
+    )
+    sources = pd.read_parquet(tmp_path / f"{map_id}_sources.parquet")
+    lightcurve = pd.read_parquet(tmp_path / f"{map_id}_lightcurves.parquet")
+    cutouts = pd.read_parquet(tmp_path / f"{map_id}_cutouts.parquet")
+    assert len(lightcurve) == len(cutouts) == 1
+    assert lightcurve["source_id"].tolist() == [candidate.source_id]
+    assert cutouts["source_id"].tolist() == [candidate.source_id]
+    assert len(sources) == 1

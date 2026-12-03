@@ -20,6 +20,7 @@ import uuid7
 from lightcurvedb.config import Settings
 from lightcurvedb.models.source import Source
 
+from sotrplib.flags import FlagFilter, ForcedPhotometryFlag
 from sotrplib.outputs.lightcurvedb import LightcurveDBOutput, lightcurvedb_ra
 from sotrplib.sifter.core import SifterResult
 
@@ -302,3 +303,30 @@ def test_output_does_not_create_instruments_when_disabled(
     )
 
     assert _instruments(lightcurvedb_settings) == set()
+
+
+def test_output_writes_flags_and_applies_flag_filter(tmp_path, lightcurvedb_settings):
+    socat_id = uuid7.create()
+    lc_source_id = _register_socat_source(lightcurvedb_settings, socat_id)
+
+    good = make_candidate(socat_id, flux_mjy=10.0, with_thumbnail=False)
+    good.add_flag(ForcedPhotometryFlag(code="wide_fit"))
+    bad = make_candidate(socat_id, flux_mjy=20.0, with_thumbnail=False)
+    bad.add_flag(ForcedPhotometryFlag(code="poor_fit"))
+
+    output = LightcurveDBOutput(
+        settings=lightcurvedb_settings,
+        flag_filter=FlagFilter(exclude_severity="BAD"),
+    )
+    output.output(
+        forced_photometry_candidates=[good, bad],
+        sifter_result=SifterResult(
+            source_candidates=[], transient_candidates=[], noise_candidates=[]
+        ),
+        map_name="test_map",
+    )
+
+    fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{lc_source_id}.parquet")
+    assert len(fluxes) == 1
+    assert fluxes.iloc[0]["flux"] == pytest.approx(0.010)
+    assert list(fluxes.iloc[0]["extra"]["flags"]) == ["forced.wide_fit"]

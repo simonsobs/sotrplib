@@ -15,6 +15,7 @@ from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 from uuid7 import UUID as UUID7
 
+from sotrplib.flags import FlagFilter
 from sotrplib.sifter.core import SifterResult
 from sotrplib.sims.sim_sources import SimulatedSource
 from sotrplib.sources.sources import MeasuredSource
@@ -31,9 +32,11 @@ class ParquetOutput(SourceOutput):
         output_source_candidates: bool = True,
         output_transient_candidates: bool = True,
         output_noise_candidates: bool = False,
+        flag_filter: FlagFilter | None = None,
         log: FilteringBoundLogger | None = None,
     ):
         self.directory = directory
+        self.flag_filter = flag_filter or FlagFilter()
         self.output_source_candidates = output_source_candidates
         self.output_transient_candidates = output_transient_candidates
         self.output_noise_candidates = output_noise_candidates
@@ -163,7 +166,9 @@ class ParquetOutput(SourceOutput):
         if self.output_noise_candidates:
             to_chain.append(sifter_result.noise_candidates)
 
-        return self.create_lightcurves(itertools.chain(*to_chain), map_id)
+        return self.create_lightcurves(
+            self.flag_filter.apply(itertools.chain(*to_chain)), map_id
+        )
 
     def create_cutouts(
         self, measured: list[MeasuredSource], map_id: UUID7 | None
@@ -212,6 +217,9 @@ class ParquetOutput(SourceOutput):
         Output the source candidates somehow. We also pass the
         input map in case e.g. we wish to reconstruct thumbnails from it.
         """
+        forced_photometry_candidates = self.flag_filter.apply(
+            forced_photometry_candidates
+        )
 
         output_sources = self.create_sources(forced_photometry_candidates)
         output_sources.to_parquet(
