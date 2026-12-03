@@ -440,10 +440,6 @@ class LmFitGaussian2DFitter:
         return self.fit_params
 
 
-## Default: a fit wider than this, in units of the beam FWHM, has the wide_fit flag.
-WIDE_FIT_FWHM_RATIO = 3.0
-
-
 def _fitted_position(
     source: MeasuredSource, fit: GaussianFitParameters
 ) -> tuple[float, float]:
@@ -525,7 +521,7 @@ def gaussian_fit(
     goodness_of_fit_threshold: float | None = None,
     flags: dict[str, list[bool]] | None = None,
     poor_weights: PoorWeightsCriteria | None = None,
-    wide_fit_fwhm_ratio: float | None = WIDE_FIT_FWHM_RATIO,
+    wide_fit_fwhm_ratio: float | None = None,
     log: FilteringBoundLogger | None = None,
     debug: bool = False,
 ) -> list[MeasuredSource]:
@@ -593,7 +589,7 @@ def gaussian_fit(
         still attempted. If None, no check is done. The default is None.
     wide_fit_fwhm_ratio : float or None, optional
         A fit wider than this, in units of the beam FWHM, gets the wide_fit
-        flag. If None, no check. The default is WIDE_FIT_FWHM_RATIO.
+        flag. If None, no check. The default is None.
     log : structlog.types.FilteringBoundLogger or None, optional
         Logger instance used for structured logging. If None, a default logger
         from :func:`structlog.get_logger` is created and used.

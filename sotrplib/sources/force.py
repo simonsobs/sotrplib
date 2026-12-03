@@ -12,7 +12,7 @@ from sotrplib.maps.pointing import PointingModel
 from sotrplib.maps.weights import PoorWeightsCriteria
 from sotrplib.source_catalog.core import SourceCatalog
 from sotrplib.sources.core import ForcedPhotometryProvider
-from sotrplib.sources.forced_photometry import WIDE_FIT_FWHM_RATIO, gaussian_fit
+from sotrplib.sources.forced_photometry import gaussian_fit
 from sotrplib.sources.sources import MeasuredSource, RegisteredSource
 from sotrplib.utils.utils import angular_separation, get_fwhm
 
@@ -105,7 +105,7 @@ class TwoDGaussianFitter(ForcedPhotometryProvider):
     near_source_rel_flux_limit: float | None
     min_flux: u.Quantity | None = None
     poor_weights: PoorWeightsCriteria | None = None
-    wide_fit_fwhm_ratio: float | None = WIDE_FIT_FWHM_RATIO
+    wide_fit_fwhm_ratio: float | None = None
     log: FilteringBoundLogger
 
     def __init__(
@@ -120,7 +120,7 @@ class TwoDGaussianFitter(ForcedPhotometryProvider):
         position_prior_width: float | None = 0.5,
         goodness_of_fit_threshold: float | None = None,
         poor_weights: PoorWeightsCriteria | None = None,
-        wide_fit_fwhm_ratio: float | None = WIDE_FIT_FWHM_RATIO,
+        wide_fit_fwhm_ratio: float | None = None,
         log: FilteringBoundLogger | None = None,
     ):
         """
@@ -162,7 +162,7 @@ class TwoDGaussianFitter(ForcedPhotometryProvider):
             (default: None, no check).
         wide_fit_fwhm_ratio : float | None, optional
             A fit wider than this, in units of the beam FWHM, gets the
-            wide_fit flag (default: 3.0). If None, no check.
+            wide_fit flag (default: None, no check).
         log : FilteringBoundLogger or None, optional
             Logger instance to use (default: None).
         """
@@ -278,6 +278,7 @@ class TwoDGaussianPointingFitter(ForcedPhotometryProvider):
     allowable_center_offset: u.Quantity
     near_source_rel_flux_limit: float
     goodness_of_fit_threshold: float | None
+    wide_fit_fwhm_ratio: float | None = None
     log: FilteringBoundLogger
 
     def __init__(
@@ -289,6 +290,7 @@ class TwoDGaussianPointingFitter(ForcedPhotometryProvider):
         near_source_rel_flux_limit: float = 0.3,
         allowable_center_offset: u.Quantity = u.Quantity(3.0, "arcmin"),
         goodness_of_fit_threshold: float | None = None,
+        wide_fit_fwhm_ratio: float | None = None,
         log: FilteringBoundLogger | None = None,
     ):
         """
@@ -313,6 +315,9 @@ class TwoDGaussianPointingFitter(ForcedPhotometryProvider):
             Maximum allowed offset from the initial guess position during Gaussian fitting (default: 3.0 arcmin).
         goodness_of_fit_threshold : float or None, optional
             Threshold for goodness of fit to flag poor fits (default: None).
+        wide_fit_fwhm_ratio : float | None, optional
+            A fit wider than this, in units of the beam FWHM, gets the
+            wide_fit flag (default: None, no check).
         log : FilteringBoundLogger or None, optional
             Logger instance to use (default: None).
         """
@@ -323,6 +328,7 @@ class TwoDGaussianPointingFitter(ForcedPhotometryProvider):
         self.near_source_rel_flux_limit = near_source_rel_flux_limit
         self.allowable_center_offset = allowable_center_offset
         self.goodness_of_fit_threshold = goodness_of_fit_threshold
+        self.wide_fit_fwhm_ratio = wide_fit_fwhm_ratio
         self.log = log or get_logger()
 
     def force(
@@ -406,6 +412,7 @@ class TwoDGaussianPointingFitter(ForcedPhotometryProvider):
             reproject_thumb=self.reproject_thumbnails,
             allowable_center_offset=self.allowable_center_offset,
             goodness_of_fit_threshold=self.goodness_of_fit_threshold,
+            wide_fit_fwhm_ratio=self.wide_fit_fwhm_ratio,
             log=self.log,
         )
 

@@ -35,7 +35,8 @@ class ForcedPhotometryFlag(Flag):
         ),
         "wide_fit": FlagDefinition(
             severity=Severity.WARNING,
-            description="The fit FWHM is more than WIDE_FIT_FWHM_RATIO beams.",
+            description="The fit FWHM is more than wide_fit_fwhm_ratio beams "
+            "(forced photometry config).",
         ),
         "poor_weights_center": FlagDefinition(
             severity=Severity.WARNING,

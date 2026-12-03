@@ -366,7 +366,7 @@ def test_lmfit_flux_is_map_value_at_fitted_position(map_with_single_source):
 @pytest.mark.parametrize("fwhm_major,flagged", [(2.2, False), (8.0, True)])
 def test_lmfit_wide_fit_flag(fwhm_major, flagged):
     input_map, source, _ = _map_with_gaussian(0.0 * u.deg, fwhm_major, 2.2, 0.0)
-    result, _ = _fit_and_model(input_map, source)
+    result, _ = _fit_and_model(input_map, source, wide_fit_fwhm_ratio=3.0)
     assert result.has_flag("forced.wide_fit") == flagged
     assert not result.fit_failed
 
@@ -639,13 +639,14 @@ def _map_with_gaussian(
     return input_map, source, image
 
 
-def _fit_and_model(input_map, source, reproject=False):
+def _fit_and_model(input_map, source, reproject=False, wide_fit_fwhm_ratio=None):
     catalog = RegisteredSourceCatalog(sources=[])
     catalog.add_sources(sources=[source])
     catalog.valid_fluxes = [source.source_id]
     result = TwoDGaussianFitter(
         mode="lmfit",
         reproject_thumbnails=reproject,
+        wide_fit_fwhm_ratio=wide_fit_fwhm_ratio,
     ).force(input_map=input_map, catalogs=[catalog])[0]
     model = make_model_source_map(
         input_map.flux,
@@ -737,3 +738,18 @@ def test_lmfit_outside_map_flag(map_with_single_source):
     assert results[0].fit_failed
     assert results[0].has_flag("forced.outside_map")
     assert results[0].fit_params["failure"]["code"] == "outside_map"
+
+
+def test_configs_set_wide_fit_fwhm_ratio():
+    from sotrplib.config.forced_photometry import (
+        Lmfit2DGaussianPointingConfig,
+        LmfitGaussianFitterConfig,
+    )
+
+    assert LmfitGaussianFitterConfig().to_forced_photometry().wide_fit_fwhm_ratio == 3.0
+    assert (
+        Lmfit2DGaussianPointingConfig().to_forced_photometry().wide_fit_fwhm_ratio
+        == 3.0
+    )
+    config = LmfitGaussianFitterConfig(wide_fit_fwhm_ratio=None)
+    assert config.to_forced_photometry().wide_fit_fwhm_ratio is None
