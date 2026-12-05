@@ -108,3 +108,37 @@ def test_flag_filter():
     assert not FlagFilter(exclude_flags=["forced.wide_fit"]).keep([wide])
     with pytest.raises(ValidationError):
         FlagFilter(exclude_flags=["forced.not_a_flag"])
+
+
+def test_flag_bits():
+    from sotrplib.flags import FLAG_BITS, flag_mask, flags_from_mask
+    from sotrplib.flags.bits import _check_bits
+
+    ## each BAD flag has a bit
+    expected = {v for v, (sev, _) in all_definitions().items() if sev == "BAD"}
+    assert set(FLAG_BITS) == expected
+
+    flags = [
+        ForcedPhotometryFlag(code="poor_fit", detail="x"),
+        MapFlag(code="no_hits"),
+        ForcedPhotometryFlag(code="wide_fit"),  # WARNING: no bit
+        MapFlag(code="single_map_coadd"),  # INFO: no bit
+    ]
+    mask = flag_mask(flags)
+    assert mask == (1 << FLAG_BITS["forced.poor_fit"]) | (1 << FLAG_BITS["map.no_hits"])
+    assert flags_from_mask(mask) == ["map.no_hits", "forced.poor_fit"]
+    assert flag_mask([]) == 0
+    assert flag_mask(flags) < 2**32
+
+    with pytest.raises(ValueError):
+        _check_bits({"map.no_hits": 0, "map.no_time_map": 0})
+    with pytest.raises(ValueError):
+        _check_bits({"map.no_hits": 32})
+    with pytest.raises(ValueError):
+        _check_bits({"map.single_map_coadd": 10})
+    with pytest.raises(ValueError):
+        _check_bits({"forced.wide_fit": 21})
+    with pytest.raises(ValueError):
+        _check_bits({"map.no_hits": 5}, retired=frozenset({5}))
+    with pytest.raises(ValueError):
+        _check_bits({"map.not_a_flag": 10})

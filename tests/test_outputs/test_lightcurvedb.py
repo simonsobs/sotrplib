@@ -330,3 +330,5 @@ def test_output_writes_flags_and_applies_flag_filter(tmp_path, lightcurvedb_sett
     assert len(fluxes) == 1
     assert fluxes.iloc[0]["flux"] == pytest.approx(0.010)
     assert list(fluxes.iloc[0]["extra"]["flags"]) == ["forced.wide_fit"]
+    assert fluxes.iloc[0]["flags"] == 0  # wide_fit is WARNING: no bit
+    assert fluxes.iloc[0]["flag_overrides"] == 0

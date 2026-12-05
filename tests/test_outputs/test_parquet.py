@@ -7,7 +7,14 @@ import pytest
 import uuid7
 from astropy.time import TimezoneInfo
 
-from sotrplib.flags import BlindSearchFlag, FlagFilter, ForcedPhotometryFlag
+from sotrplib.flags import (
+    FLAG_BITS,
+    BlindSearchFlag,
+    FlagFilter,
+    ForcedPhotometryFlag,
+    MapFlag,
+    flag_mask,
+)
 from sotrplib.outputs.parquet import ParquetOutput
 from sotrplib.sifter.core import SifterResult
 
@@ -99,12 +106,15 @@ def test_output_writes_parquet_files(tmp_path, output, candidate, populated):
     for frame in (lightcurve, cutouts):
         for column in ("flags", "flag_overrides"):
             assert frame[column].dtype == "uint32"
-            assert frame[column].eq(0).all()
+        assert frame["flag_overrides"].eq(0).all()
     if populated:
         assert sources.iloc[0]["source_id"] == candidate.source_id
         assert lightcurve.iloc[0]["flux"] == pytest.approx(42.0)
         assert lightcurve.iloc[0]["extra"] is None
         assert list(lightcurve.iloc[1]["extra"]["flags"]) == ["forced.wide_fit"]
+        ## wide_fit is WARNING: no bit
+        assert lightcurve["flags"].tolist() == [0, 0]
+        assert cutouts.iloc[0]["flags"] == 0
         assert cutouts.iloc[0]["measurement_id"] == lightcurve.iloc[0]["measurement_id"]
         assert cutouts.iloc[0]["units"] == "mJy"
 
@@ -120,6 +130,25 @@ def test_lightcurves_have_flags_in_extra(tmp_path, output, candidate):
     )
     lightcurve = pd.read_parquet(tmp_path / f"{map_id}_lightcurves.parquet")
     assert list(lightcurve.iloc[0]["extra"]["flags"]) == ["forced.nearby_source"]
+    ## an INFO flag sets no bit
+    assert lightcurve.iloc[0]["flags"] == 0
+
+
+def test_flag_mask_in_lightcurves_and_cutouts(tmp_path, output, candidate):
+    candidate.add_flag(ForcedPhotometryFlag(code="poor_fit"))
+    candidate.add_flag(MapFlag(code="no_hits"))
+    map_id = uuid7.create()
+    output.output(
+        forced_photometry_candidates=[candidate],
+        sifter_result=SifterResult([], [], []),
+        map_name="test_map",
+        mapcat_id=map_id,
+    )
+    expected = flag_mask(candidate.flags)
+    assert expected == (1 << FLAG_BITS["forced.poor_fit"]) | 1
+    for table in ("lightcurves", "cutouts"):
+        frame = pd.read_parquet(tmp_path / f"{map_id}_{table}.parquet")
+        assert frame.iloc[0]["flags"] == expected
 
 
 def test_flag_filter_applies_to_all_tables(tmp_path, candidate):
