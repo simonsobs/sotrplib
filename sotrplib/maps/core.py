@@ -18,6 +18,7 @@ from pixell.enmap import ndmap
 from structlog.types import FilteringBoundLogger
 from uuid7 import UUID as UUID7
 
+from sotrplib.flags import MapFlag
 from sotrplib.maps.utils import (
     enmap_box_to_skycoord,
     pixell_map_union,
@@ -115,6 +116,18 @@ class ProcessableMap(ABC):
 
     _available_maps: tuple[str, ...] = ("flux", "snr")
     "Ordered attribute names searched by bbox to find a loaded map."
+
+    @property
+    def flags(self) -> list[MapFlag]:
+        """Flags of the map. The measurements from the map get the BAD ones."""
+        if "_flags" not in vars(self):
+            self._flags = []
+        return self._flags
+
+    def add_flag(self, flag: MapFlag) -> None:
+        """Add a flag. Do nothing if the map has the same flag."""
+        if flag not in self.flags:
+            self.flags.append(flag)
 
     def release(self):
         """
@@ -547,7 +560,11 @@ class IntensityAndInverseVarianceMap(ProcessableMap):
             box=enmap_box,
         )
         self.intensity_units = _units_from_bunit(
-            self.intensity_filename, power=1, default=self.intensity_units, log=log
+            self.intensity_filename,
+            power=1,
+            default=self.intensity_units,
+            log=log,
+            input_map=self,
         )
         log.debug("intensity_ivar.intensity.read")
 
@@ -613,6 +630,7 @@ class IntensityAndInverseVarianceMap(ProcessableMap):
             )
         if offset is None:
             self.log.warning("intensity_ivar.time_offset.none")
+            self.add_flag(MapFlag(code="no_time_offset"))
             return
         self.observation_start = offset
         ## TODO: time_first, mean, end are same so this changes all.
@@ -685,6 +703,8 @@ class MatchedFilteredIntensityAndInverseVarianceMap(ProcessableMap):
         self.rho = rho
         self.kappa = kappa
         self.prefiltered_map = prefiltered_map
+        for flag in prefiltered_map.flags:
+            self.add_flag(flag)
         self.flux_units = flux_units
         self.log = log or structlog.get_logger()
         self.time_first = self.prefiltered_map.time_first
@@ -743,6 +763,7 @@ class MatchedFilteredIntensityAndInverseVarianceMap(ProcessableMap):
             )
         if offset is None:
             self.log.warning("matchedfiltered_intensity_ivar.time_offset.none")
+            self.add_flag(MapFlag(code="no_time_offset"))
             return
         self.observation_start = offset
         ## TODO: time_first, mean, end are same so this changes all.
@@ -791,13 +812,18 @@ class MatchedFilteredIntensityAndInverseVarianceMap(ProcessableMap):
 
 
 def _units_from_bunit(
-    filename: Path, power: int, default: Unit, log: FilteringBoundLogger
+    filename: Path,
+    power: int,
+    default: Unit,
+    log: FilteringBoundLogger,
+    input_map: ProcessableMap | None = None,
 ) -> Unit:
     """
     Return the map unit from the FITS BUNIT of a field with the unit
     units**power (flux or intensity: 1, rho: -1). If there is no BUNIT,
     if astropy cannot parse BUNIT, or if the unit is not equivalent to
-    `default`, return `default`.
+    `default`, return `default`. For the last two, `input_map` gets
+    the units_from_config flag.
     """
     from astropy.io import fits
 
@@ -812,6 +838,8 @@ def _units_from_bunit(
             bunit=bunit,
             configured=str(default),
         )
+        if input_map is not None:
+            input_map.add_flag(MapFlag(code="units_from_config", detail=bunit))
         return default
     if not units.is_equivalent(default):
         log.warning(
@@ -820,6 +848,8 @@ def _units_from_bunit(
             units=str(units),
             configured=str(default),
         )
+        if input_map is not None:
+            input_map.add_flag(MapFlag(code="units_from_config", detail=bunit))
         return default
     if units != default:
         log.info(
@@ -896,7 +926,11 @@ class RhoAndKappaMap(ProcessableMap):
             # Rho map does not have Q, U
             self.rho = enmap.read_map(str(self.rho_filename), box=enmap_box)
         self.flux_units = _units_from_bunit(
-            self.rho_filename, power=-1, default=self.flux_units, log=log
+            self.rho_filename,
+            power=-1,
+            default=self.flux_units,
+            log=log,
+            input_map=self,
         )
 
         log = log.new(kappa_filename=self.kappa_filename)
@@ -954,6 +988,7 @@ class RhoAndKappaMap(ProcessableMap):
             )
         if offset is None:
             self.log.warning("rho_kappa.time_offset.none")
+            self.add_flag(MapFlag(code="no_time_offset"))
             return
         self.observation_start = offset
         ## TODO: time_first, mean, end are same so this changes all.
@@ -1085,7 +1120,11 @@ class FluxAndSNRMap(ProcessableMap):
             # Flux map does not have Q, U
             self.flux = enmap.read_map(str(self.flux_filename), box=enmap_box)
         self.flux_units = _units_from_bunit(
-            self.flux_filename, power=1, default=self.flux_units, log=log
+            self.flux_filename,
+            power=1,
+            default=self.flux_units,
+            log=log,
+            input_map=self,
         )
 
         log = log.new(snr_filename=self.snr_filename)
@@ -1144,6 +1183,7 @@ class FluxAndSNRMap(ProcessableMap):
             )
         if offset is None:
             self.log.warning("flux_snr.time_offset.none")
+            self.add_flag(MapFlag(code="no_time_offset"))
             return
         self.observation_start = offset
         ## TODO: time_first, mean, end are same so this changes all.
@@ -1286,6 +1326,7 @@ class CoaddedRhoKappaMap(ProcessableMap):
             log.error(
                 "CoaddedRhoKappaMap.update_times.no_time_mean",
             )
+            self.add_flag(MapFlag(code="incomplete_coadd_times"))
 
         if isinstance(new_map.time_first, ndmap):
             if self.time_first is None:
@@ -1300,6 +1341,7 @@ class CoaddedRhoKappaMap(ProcessableMap):
             log.error(
                 "CoaddedRhoKappaMap.update_times.no_time_first",
             )
+            self.add_flag(MapFlag(code="incomplete_coadd_times"))
         if isinstance(new_map.time_last, ndmap):
             if self.time_last is None:
                 self.time_last = enmap.enmap(new_map.time_last)
@@ -1313,6 +1355,7 @@ class CoaddedRhoKappaMap(ProcessableMap):
             log.error(
                 "CoaddedRhoKappaMap.update_times.no_time_last",
             )
+            self.add_flag(MapFlag(code="incomplete_coadd_times"))
 
     def _compute_hits(self):
         return (self.kappa > 0).astype(np.int32)
