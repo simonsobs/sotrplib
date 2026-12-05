@@ -119,7 +119,7 @@ class ProcessableMap(ABC):
 
     @property
     def flags(self) -> list[MapFlag]:
-        """Flags of the map. Each measurement from the map gets these."""
+        """Flags of the map. The measurements from the map get the BAD ones."""
         if "_flags" not in vars(self):
             self._flags = []
         return self._flags

@@ -91,3 +91,20 @@ def test_all_definitions():
     defs = all_definitions()
     assert defs["forced.fit_failed"][0] == "BAD"
     assert len(defs) == sum(len(c.definitions) for c in FLAG_CLASSES)
+
+
+def test_flag_filter():
+    from sotrplib.flags import FlagFilter
+
+    wide = ForcedPhotometryFlag(code="wide_fit")
+    bad = ForcedPhotometryFlag(code="outside_map")
+    assert FlagFilter().keep([wide, bad])
+    assert FlagFilter(exclude_severity="warning").keep(
+        [MapFlag(code="single_map_coadd")]
+    )
+    assert not FlagFilter(exclude_severity="WARNING").keep([wide])
+    assert FlagFilter(exclude_severity=Severity.BAD).keep([wide])
+    assert not FlagFilter(exclude_severity=Severity.BAD).keep([wide, bad])
+    assert not FlagFilter(exclude_flags=["forced.wide_fit"]).keep([wide])
+    with pytest.raises(ValidationError):
+        FlagFilter(exclude_flags=["forced.not_a_flag"])

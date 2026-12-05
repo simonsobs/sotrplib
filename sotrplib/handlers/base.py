@@ -8,7 +8,7 @@ from astropy.time import Time
 from mapcat.pointing.const import ConstantPointingModel
 from mapcat.pointing.poly import PolynomialPointingModel
 
-from sotrplib.flags import MapFlag
+from sotrplib.flags import MapFlag, Severity
 from sotrplib.maps.core import ProcessableMap
 from sotrplib.maps.database import save_pointing_model, set_processing_end
 from sotrplib.maps.map_coadding import EmptyMapCoadder, MapCoadder
@@ -198,6 +198,11 @@ class BaseRunner:
         and return None.
         """
         coadded_map = self.profilable_task(self.map_coadder.coadd_maps)(maps)
+        if coadded_map is None:
+            ## input_flag_filter excluded all the input maps
+            for input_map in maps:
+                input_map.release()
+            return None
         result = self.profilable_task(self.analyze_map)(
             input_map=coadded_map, simulated_sources=simulated_sources
         )
@@ -290,6 +295,8 @@ class BaseRunner:
             for output in self.map_outputs:
                 self.profilable_task(output.output)(input_map=input_map)
 
+            ## Only BAD map flags go on the measurements; MapResult has all of them.
+            bad_map_flags = [f for f in input_map.flags if f.severity == Severity.BAD]
             for source in itertools.chain(
                 forced_photometry_candidates,
                 pointing_sources,
@@ -297,7 +304,7 @@ class BaseRunner:
                 sifter_result.transient_candidates,
                 sifter_result.noise_candidates,
             ):
-                for flag in input_map.flags:
+                for flag in bad_map_flags:
                     source.add_flag(flag)
 
             result = MapResult(

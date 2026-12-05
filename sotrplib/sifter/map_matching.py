@@ -63,7 +63,7 @@ class MapResult:
     map_type: str = "depth1_map"
     "The map's mapcat map_type, for its processing status (depth-1 map or coadd)."
     flags: list[MapFlag] = field(default_factory=list)
-    "Flags of the map. Each measurement of the result also has these."
+    "All flags of the map. The measurements of the result have only the BAD ones."
 
 
 @dataclass

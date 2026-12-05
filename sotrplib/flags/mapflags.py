@@ -9,9 +9,9 @@ from sotrplib.flags.core import Flag, FlagDefinition, Severity
 
 class MapFlag(Flag):
     """
-    Flags from the map. A whole-map flag goes on each measurement from the
-    map. A ``poor_weights_*`` flag goes only on the measurement at that
-    position.
+    Flags from the map. A whole-map flag stays on the map and its MapResult;
+    a BAD one also goes on each measurement from the map. A
+    ``poor_weights_*`` flag goes only on the measurement at that position.
     """
 
     stage: Literal["map"] = "map"
@@ -32,6 +32,11 @@ class MapFlag(Flag):
         "units_from_config": FlagDefinition(
             severity=Severity.WARNING,
             description="BUNIT is not usable. The map uses the configured units.",
+        ),
+        "input_excluded": FlagDefinition(
+            severity=Severity.INFO,
+            description="The coadd does not include an input map that has a flag "
+            "that input_flag_filter excludes. detail is the map and the flag.",
         ),
         "single_map_coadd": FlagDefinition(
             severity=Severity.INFO, description="The coadd has only one input map."
