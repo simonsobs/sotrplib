@@ -11,7 +11,7 @@ from soauth.toolkit.client import SOAuth
 from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 
-from sotrplib.flags import FlagFilter
+from sotrplib.flags import FlagFilter, flag_mask
 from sotrplib.sifter.core import SifterResult
 from sotrplib.sims.sim_sources import SimulatedSource
 from sotrplib.sources.sources import MeasuredSource
@@ -116,6 +116,7 @@ class LightServeOutput(SourceOutput):
                     else 0.0
                 ),
                 extra=MeasurementMetadata(flags=[str(f) for f in source.flags]),
+                flags=flag_mask(source.flags),
             ).model_dump_json()
 
             cut = (
@@ -125,6 +126,7 @@ class LightServeOutput(SourceOutput):
                     units=source.thumbnail_unit.to_string(),
                     frequency=90,
                     module="i1",
+                    flags=flag_mask(source.flags),
                 ).model_dump_json()
                 if source.thumbnail is not None
                 else "null"

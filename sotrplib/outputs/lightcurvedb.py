@@ -20,7 +20,7 @@ from lightcurvedb.models.source import Source
 from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 
-from sotrplib.flags import FlagFilter
+from sotrplib.flags import FlagFilter, flag_mask
 from sotrplib.sifter.core import SifterResult
 from sotrplib.sims.sim_sources import SimulatedSource
 from sotrplib.sources.sources import MeasuredSource
@@ -213,6 +213,7 @@ class LightcurveDBOutput(SourceOutput):
                 else 0.0
             ),
             extra=MeasurementMetadata(flags=[str(f) for f in input_measurement.flags]),
+            flags=flag_mask(input_measurement.flags),
         )
 
         cutout = (
@@ -235,6 +236,7 @@ class LightcurveDBOutput(SourceOutput):
                 frequency=frequency,
                 module=module,
                 source_id=source_id,
+                flags=fm.flags,
             )
             if input_measurement.thumbnail is not None
             else None

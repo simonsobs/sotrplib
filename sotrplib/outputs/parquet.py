@@ -8,14 +8,13 @@ import itertools
 from collections.abc import Iterable
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 from astropy.time import TimezoneInfo
 from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 from uuid7 import UUID as UUID7
 
-from sotrplib.flags import FlagFilter
+from sotrplib.flags import FlagFilter, flag_mask
 from sotrplib.sifter.core import SifterResult
 from sotrplib.sims.sim_sources import SimulatedSource
 from sotrplib.sources.sources import MeasuredSource
@@ -23,6 +22,14 @@ from sotrplib.sources.sources import MeasuredSource
 from .core import SourceOutput
 
 UTC = TimezoneInfo(tzname="utc")
+
+
+def _uint32_masks(df: pd.DataFrame) -> pd.DataFrame:
+    """lightcurvedb needs flags and flag_overrides as uint32, also with no rows."""
+    for name in ("flags", "flag_overrides"):
+        if name not in df.columns:
+            df[name] = 0
+    return df.astype({"flags": "uint32", "flag_overrides": "uint32"})
 
 
 class ParquetOutput(SourceOutput):
@@ -141,6 +148,8 @@ class ParquetOutput(SourceOutput):
                     "extra": {"flags": [str(f) for f in data.flags]}
                     if data.flags
                     else None,
+                    "flags": flag_mask(data.flags),
+                    "flag_overrides": 0,
                 }
             )
 
@@ -197,6 +206,8 @@ class ParquetOutput(SourceOutput):
                     else None,
                     "module": data.array,
                     "map_id": map_id,
+                    "flags": flag_mask(data.flags),
+                    "flag_overrides": 0,
                 }
             )
 
@@ -235,16 +246,16 @@ class ParquetOutput(SourceOutput):
         )
         combined_df = pd.concat(
             [output_lightcurves, output_sifter_lightcurves], ignore_index=True
-        ).assign(flags=np.uint32(0), flag_overrides=np.uint32(0))
-        combined_df.to_parquet(
+        )
+        _uint32_masks(combined_df).to_parquet(
             self._lightcurve_filename(map_id=mapcat_id, map_name=map_name),
             index="measurement_id",
         )
 
         output_cutouts = self.create_cutouts(
             forced_photometry_candidates, map_id=mapcat_id
-        ).assign(flags=np.uint32(0), flag_overrides=np.uint32(0))
-        output_cutouts.to_parquet(
+        )
+        _uint32_masks(output_cutouts).to_parquet(
             self._cutout_filename(map_id=mapcat_id, map_name=map_name),
             index="measurement_id",
         )
