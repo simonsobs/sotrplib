@@ -36,6 +36,7 @@ from sotrplib.sources.core import (
 from sotrplib.sources.force import EmptyForcedPhotometry
 from sotrplib.sources.sources import MeasuredSource
 from sotrplib.sources.subtractor import EmptySourceSubtractor, SourceSubtractor
+from sotrplib.utils.utils import get_fwhm
 
 __all__ = ["BaseRunner"]
 
@@ -259,6 +260,16 @@ class BaseRunner:
                     self.pointing_residual_model, EmptyPointingOffset
                 ):
                     input_map.add_flag(MapFlag(code="pointing_not_corrected"))
+                residuals_flag = self.pointing_residual_model.residuals_flag(
+                    pointing_model_stats,
+                    fwhm=get_fwhm(
+                        freq=input_map.frequency,
+                        arr=input_map.array,
+                        instrument=input_map.instrument,
+                    ),
+                )
+                if residuals_flag is not None:
+                    input_map.add_flag(residuals_flag)
                 # The key of the pointing-residual table is the depth-1
                 # map_id. Thus, do not save the model of a coadd.
                 if (

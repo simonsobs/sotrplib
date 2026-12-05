@@ -38,6 +38,12 @@ class MapFlag(Flag):
             description="The coadd does not include an input map that has a flag "
             "that input_flag_filter excludes. detail is the map and the flag.",
         ),
+        "pointing_residuals_high": FlagDefinition(
+            severity=Severity.BAD,
+            description="The rms of the pointing model residuals is more than "
+            "max_residual_rms_fwhm times the beam FWHM. The source positions "
+            "and fluxes are not reliable.",
+        ),
         "single_map_coadd": FlagDefinition(
             severity=Severity.INFO, description="The coadd has only one input map."
         ),
