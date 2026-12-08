@@ -4,8 +4,7 @@ import numpy as np
 import structlog
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
-from mapcat.pointing.const import ConstantPointingModel
-from mapcat.pointing.poly import PolynomialPointingModel
+from lightcurvedb.models.pointing import ConstantPointingModel, PolynomialPointingModel
 
 from sotrplib.maps.core import ProcessableMap
 from sotrplib.maps.database import save_pointing_model, set_processing_end

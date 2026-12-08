@@ -15,9 +15,13 @@ To get ready for development, create a virtual enviroment and install the packag
 ```
 uv venv --python=3.12
 source .venv/bin/activate
-uv pip install -e ".[dev]"
+uv pip install -e ".[dev,prefect]"
 pre-commit install
 ```
+If using the LightcurveDB 0.2 checkout alongside SOTRPLib, use
+`uv pip install -e '../lightcurvedb[map-tools,source-tools]' -e '.[dev,prefect]'`
+in the SOTRPLib directory for the install step.
+
 We use `ruff` for formatting. When you go to commit your code, it will automatically be 
 formatted thanks to the pre-commit hook. It's important to follow all of the above steps
 to ensure you have all of the available requirements.

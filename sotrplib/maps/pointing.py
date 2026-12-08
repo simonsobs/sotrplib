@@ -11,18 +11,18 @@ import structlog
 from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.stats import sigma_clip, sigma_clipped_stats
-from mapcat.pointing.base import PointingModelStats
-from mapcat.pointing.const import ConstantPointingModel
-from mapcat.pointing.poly import PolynomialPointingModel
+from lightcurvedb.models.pointing import (
+    ConstantPointingModel,
+    PointingModel,
+    PointingModelStats,
+    PolynomialPointingModel,
+)
 from pixell import enmap
 from structlog.types import FilteringBoundLogger
 
 if TYPE_CHECKING:
     from sotrplib.maps.core import ProcessableMap
     from sotrplib.sources.sources import RegisteredSource
-
-
-PointingModel = ConstantPointingModel | PolynomialPointingModel
 
 
 class MapPointingOffset(ABC):

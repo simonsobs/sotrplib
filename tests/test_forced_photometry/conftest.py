@@ -2,7 +2,6 @@
 Fixtures for the dependency-injected completely simulated pipeline.
 """
 
-import os
 from datetime import timezone
 from pathlib import Path
 
@@ -11,11 +10,11 @@ import pytest
 from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.time import Time, TimeDelta
-from mapcat import alembic_location
-from mapcat.database import DepthOneMapTable
+from lightcurvedb.client.sync import StorageClient
+from lightcurvedb.config import Settings
+from lightcurvedb.models.mapcat import DepthOneMap
+from lightcurvedb.toolkit.maps.settings import settings as mapcat_settings
 from pixell import enmap
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
 from sotrplib.sims import (
     maps,
@@ -149,8 +148,8 @@ def mapset_with_sources():
     yield ret_maps, sources
 
 
-@pytest.fixture(scope="session")
-def create_test_maps(mapset_with_sources):
+@pytest.fixture
+def create_test_maps(mapset_with_sources, map_catalog):
     """
     Create a set of test maps for use in the forced photometry tests.
     If the maps already exist, this function will not recreate them.
@@ -161,8 +160,6 @@ def create_test_maps(mapset_with_sources):
         A tuple containing a list of simulated maps and the sources in them.
 
     """
-    from mapcat.helper import settings as mapcat_settings
-
     cached_dir = mapcat_settings.depth_one_parent / "simmaps"
     cached_dir.mkdir(parents=True, exist_ok=True)
     # Not sure I need to check if maps already exist, I don't think making them takes so much time#
@@ -188,7 +185,7 @@ def create_test_maps(mapset_with_sources):
             if not Path(cur_map_name).exists():
                 enmap.write_map(cur_map_name, imap)
 
-        data = DepthOneMapTable(
+        data = DepthOneMap(
             map_name=base,
             map_path=base + "_map.fits",
             rho_path=base + "_rho.fits",
@@ -213,43 +210,14 @@ def create_test_maps(mapset_with_sources):
     return d1tables, sources
 
 
-def run_migration(database_path: str):
-    from alembic import command
-    from alembic.config import Config
-
-    alembic_cfg = Config(alembic_location)
-    database_url = f"sqlite:///{database_path}"
-    alembic_cfg.set_main_option("sqlalchemy.url", database_url)
-    command.upgrade(alembic_cfg, "head")
-
-
-@pytest.fixture(scope="session", autouse=True)
-def database_sessionmaker(tmp_path_factory):
-    tmp_path = tmp_path_factory.mktemp("mapcat")
-    # Create a temporary SQLite database for testing.
-    database_path = tmp_path / "stacking_test.db"
-
-    # Run the migration on the database. This is blocking.
-    run_migration(database_path)
-
-    os.environ["MAPCAT_DATABASE_NAME"] = str(database_path)
-    os.environ["MAPCAT_DEPTH_ONE_PARENT"] = str(tmp_path / "depth_one_parent")
-
-    # TODO: Double check this crap
-    from mapcat import helper as mapcat_helper
-
-    mapcat_helper.settings.database_name = str(database_path)
-    mapcat_helper.settings.depth_one_parent = Path(
-        os.environ["MAPCAT_DEPTH_ONE_PARENT"]
+@pytest.fixture
+def map_catalog(tmp_path, monkeypatch):
+    """Use a local map catalog for stacking's registered FITS products."""
+    database = Settings(
+        backend_type="sqlite",
+        sqlite_path=tmp_path / "maps.sqlite",
     )
-    mapcat_helper.settings._engine = None
-    mapcat_helper.settings._sessionmaker = None
-
-    engine = create_engine(
-        mapcat_helper.settings.sync_database_url, echo=True, future=True
-    )
-
-    yield sessionmaker(bind=engine, expire_on_commit=False)
-
-    # Clean up the database (don't do this in case we want to inspect)
-    database_path.unlink()
+    with StorageClient(database) as client:
+        monkeypatch.setitem(mapcat_settings.__dict__, "client", client)
+        monkeypatch.setattr(mapcat_settings, "depth_one_parent", tmp_path / "maps")
+        yield client

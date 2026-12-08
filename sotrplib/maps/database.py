@@ -3,33 +3,26 @@ Read maps from the map tracking database.
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterator, Sequence
 from datetime import timezone
 from pathlib import Path
-from typing import Literal
+from typing import Any, cast
 
-import uuid7
 from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.time import Time, TimeDelta
-
-# Libraries are loaded here because of the external database
-# connection; this only happens once, and we don't want it to
-# affect the import time of this module (or need a database to
-# be available just to import sotrplib).
-from mapcat.database import (
-    DepthOneCoaddTable,
-    DepthOneMapTable,
-    PointingResidualTable,
-    SkyCoverageTable,
-    TimeDomainProcessingTable,
+from lightcurvedb.models.mapcat import (
+    DepthOneCoadd,
+    DepthOneMap,
+    DepthOneToCoadd,
+    PointingResidual,
+    TimeDomainProcessing,
+    dec_to_index,
+    ra_to_index,
 )
-from mapcat.helper import settings as mapcat_settings
-from mapcat.pointing.base import PointingModelStats
-from mapcat.pointing.const import ConstantPointingModel
-from mapcat.pointing.poly import PolynomialPointingModel
-from mapcat.toolkit.update_sky_coverage import dec_to_index, ra_to_index
-from sqlalchemy import tuple_
-from sqlmodel import select
+from lightcurvedb.models.pointing import PointingModel, PointingModelStats
+from lightcurvedb.storage.prototype.maps import ProvidesMapStorage, TimeBinning
+from lightcurvedb.toolkit.maps.settings import settings as mapcat_settings
 from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 from uuid7 import UUID as UUID7
@@ -37,76 +30,14 @@ from uuid7 import UUID as UUID7
 from sotrplib.sources.sources import RegisteredSource
 
 from .core import (
+    CoaddedRhoKappaMap,
     CoaddRhoAndKappaMap,
     FluxAndSNRMap,
     IntensityAndInverseVarianceMap,
     MapCatMapType,
+    ProcessableMap,
     RhoAndKappaMap,
 )
-from .pointing import PointingModel
-
-# How build_query() selects the maps for a time window:
-#   "restrictive": all of the map is in the window.
-#   "loose":       a part of the map is in the window.
-#   "left-bound":  the start_time of the map is in the window.
-#   "right-bound": the stop_time of the map is in the window.
-# See docs/coadding/make_coadds.md.
-TimeBinning = Literal["restrictive", "loose", "left-bound", "right-bound"]
-
-
-def _apply_time_binning(
-    query, table, start_time: Time | None, end_time: Time | None, time_binning
-):
-    """
-    Limit `query` to the rows of `table` in [start_time, end_time), as
-    `time_binning` sets. `table` is DepthOneMapTable or DepthOneCoaddTable.
-    """
-    if time_binning == "restrictive":
-        # A map that crosses a window boundary goes into no window.
-        if start_time is not None:
-            query = query.where(
-                table.start_time >= start_time.to_datetime(timezone=timezone.utc)
-            )
-        if end_time is not None:
-            query = query.where(
-                table.stop_time < end_time.to_datetime(timezone=timezone.utc)
-            )
-    elif time_binning == "loose":
-        # A map that crosses a window boundary goes into the two windows.
-        if start_time is not None:
-            query = query.where(
-                table.stop_time >= start_time.to_datetime(timezone=timezone.utc)
-            )
-        if end_time is not None:
-            query = query.where(
-                table.start_time < end_time.to_datetime(timezone=timezone.utc)
-            )
-    elif time_binning == "left-bound":
-        # Each map goes into one window only, with no gaps.
-        if start_time is not None:
-            query = query.where(
-                table.start_time >= start_time.to_datetime(timezone=timezone.utc)
-            )
-        if end_time is not None:
-            query = query.where(
-                table.start_time < end_time.to_datetime(timezone=timezone.utc)
-            )
-    elif time_binning == "right-bound":
-        # Same as "left-bound", but with stop_time.
-        if start_time is not None:
-            query = query.where(
-                table.stop_time >= start_time.to_datetime(timezone=timezone.utc)
-            )
-        if end_time is not None:
-            query = query.where(
-                table.stop_time < end_time.to_datetime(timezone=timezone.utc)
-            )
-    else:
-        raise ValueError(
-            f"Unknown time_binning {time_binning!r}; expected one of "
-            "'restrictive', 'loose', 'left-bound', 'right-bound'."
-        )
-    return query
 
 
 class MapCatDatabaseReader(ABC):
@@ -116,6 +47,9 @@ class MapCatDatabaseReader(ABC):
 
     Default is to read all arrays and frequencies for the past 1 day
     by setting start_time to 1 day ago and end_time to now.
+
+    The constructor's map_ids filter is kept in requested_map_ids. The reader's
+    map_ids lists the accepted maps, including those accepted before a read failed.
     """
 
     instrument: str | None = None
@@ -124,8 +58,8 @@ class MapCatDatabaseReader(ABC):
     number_to_read: int | None = 1
     start_time: Time | None = None
     end_time: Time | None = None
-    map_ids: list[UUID7] | None = None
-    sources: list[RegisteredSource] | None = None
+    map_ids: list[UUID7]
+    sources: list[RegisteredSource]
     sky_box: tuple[SkyCoord, SkyCoord] | None = None
     intensity_units: u.Unit = u.Unit("K")
     rerun: bool = False
@@ -134,6 +68,8 @@ class MapCatDatabaseReader(ABC):
     log: FilteringBoundLogger
     default_map_units: u.Unit
     _valid_unit_equivalent: u.Unit
+    record_type: type[DepthOneMap | DepthOneCoadd]
+    coadd_type: str | None = None
 
     def __init__(
         self,
@@ -158,7 +94,8 @@ class MapCatDatabaseReader(ABC):
         self.start_time = start_time
         self.end_time = end_time
         self.time_binning = time_binning
-        self.map_ids = map_ids or []
+        self.requested_map_ids = map_ids or []
+        self.map_ids = []
         self.sources = sources or []
         self.frequency = frequency
         self.array = array
@@ -167,10 +104,9 @@ class MapCatDatabaseReader(ABC):
         self.sky_box = sky_box
         self.rerun = rerun
         self.rerun_pointing_model = rerun_pointing_model
-        # If False, do not read or write the processing status. The reader
-        # still skips permafail maps. sotrp-coadd uses False.
+        # Tracking starts processing for selected maps. All readers skip permafail.
         self.track_processing = track_processing
-        self._map_list = None
+        self._map_list: list[ProcessableMap] | None = None
         self.stale_processing_time = stale_processing_time
         self.log = log or get_logger()
         self._validate_units()
@@ -183,109 +119,91 @@ class MapCatDatabaseReader(ABC):
             )
 
     @abstractmethod
-    def _build_map(self, result): ...
+    def _build_map(
+        self, result: Any, *, tube_slots: Sequence[str] = ()
+    ) -> ProcessableMap:
+        """Build a processing input from an instance of this reader's record_type."""
 
-    def build_query(self):
-        query = select(DepthOneMapTable)
-
-        query = (
-            query.where(DepthOneMapTable.frequency == self.frequency)
-            if self.frequency
-            else query
-        )
-        query = (
-            query.where(DepthOneMapTable.tube_slot == self.array)
-            if self.array
-            else query
-        )
-
-        query = _apply_time_binning(
-            query, DepthOneMapTable, self.start_time, self.end_time, self.time_binning
-        )
-
-        if self.map_ids:
-            query = query.where(DepthOneMapTable.map_id.in_(self.map_ids))
-
-        if self.sources:
-            points = []
-            for source in self.sources:
-                ra = source.ra.to(u.deg).value
-                dec = source.dec.to(u.deg).value
-
-                # These aren't covered since ICRS automatically wraps
-                # values back aground to 0-360 for RA and -90 to 90 for Dec.
-                if ra < 0 or ra > 360:  # pragma: no cover
-                    raise ValueError("RA must be between 0 and 360 degrees")
-                if dec < -90 or dec > 90:  # pragma: no cover
-                    raise ValueError("Dec must be between -90 and 90 degrees")
-
-                ra_idx = ra_to_index(ra)
-                dec_idx = dec_to_index(dec)
-                points.append((ra_idx, dec_idx))
-            points = set(points)
-            query = query.join(DepthOneMapTable.depth_one_sky_coverage).where(
-                tuple_(SkyCoverageTable.x, SkyCoverageTable.y).in_(points)
-            )
-        return query
-
-    def map_list(self):
+    def map_list(self) -> list[ProcessableMap]:
         if self._map_list is not None:
             return self._map_list
+        client = mapcat_settings.client
+        self._map_list = client.call(self.read_maps, client.backend.maps)
+        return self._map_list
 
-        self.log.info(
-            "MapCatDatabaseReader.connecting_to_db",
-            db_url=mapcat_settings.database_name,
+    async def read_maps(self, storage: ProvidesMapStorage) -> list[ProcessableMap]:
+        """Select eligible maps and record their start times when tracking is enabled."""
+        self.map_ids.clear()
+        tiles = {
+            (
+                ra_to_index(source.ra.to_value(u.deg)),
+                dec_to_index(source.dec.to_value(u.deg)),
+            )
+            for source in self.sources
+        }
+
+        results = await storage.select_maps(
+            self.record_type,
+            frequency=self.frequency,
+            tube_slot=self.array,
+            coadd_type=self.coadd_type,
+            ids=self.requested_map_ids,
+            start=self.start_time.utc.to_datetime(timezone.utc)
+            if self.start_time is not None
+            else None,
+            end=self.end_time.utc.to_datetime(timezone.utc)
+            if self.end_time is not None
+            else None,
+            time_binning=self.time_binning,
+            tiles=sorted(tiles),
         )
-
-        query = self.build_query()
-
-        maps = []
-        with mapcat_settings.session() as session:
-            results = session.execute(query).scalars().all()
-            self.log.info("MapCatDatabaseReader.found_maps", number_found=len(results))
-            if self.number_to_read is None:
-                self.number_to_read = len(results)
-            for result in results:
-                if check_if_permafailed(result.map_id, session=session):
-                    self.log.info(
-                        "MapCatDatabaseReader.skipping_permafailed_map",
-                        map_id=result.map_id,
-                    )
-                    continue
-
-                if (
-                    self.track_processing
-                    and not self.rerun
-                    and check_if_processed(
-                        result.map_id,
-                        session=session,
-                        stale_limit=self.stale_processing_time,
-                    )
-                ):
-                    self.log.info(
-                        "MapCatDatabaseReader.skipping_processed_map",
-                        map_id=result.map_id,
-                    )
-                    continue
-
-                m = self._build_map(result)
-                m.mapcat_id = result.map_id
-                m._parent_database = mapcat_settings.database_name
-                m.pointing_model = (
-                    None
-                    if self.rerun_pointing_model
-                    else load_pointing_model(m.mapcat_id, session=session)
+        self.log.info("MapCatDatabaseReader.found_maps", number_found=len(results))
+        maps: list[ProcessableMap] = []
+        for row in results:
+            if self.number_to_read is not None and len(maps) >= self.number_to_read:
+                break
+            if isinstance(row, DepthOneMap):
+                map_id = row.map_id
+                key = {"map_id": map_id}
+            else:
+                map_id = row.coadd_id
+                key = {"coadd_id": map_id}
+            statuses = cast(
+                list[TimeDomainProcessing],
+                await storage.find(TimeDomainProcessing, **key),
+            )
+            status = statuses[0] if statuses else None
+            if status and status.processing_status == "permafail":
+                continue
+            if (
+                self.track_processing
+                and not self.rerun
+                and already_processed(status, stale_limit=self.stale_processing_time)
+            ):
+                continue
+            tube_slots = (
+                await storage.coadd_tube_slots(map_id)
+                if isinstance(row, DepthOneCoadd)
+                else ()
+            )
+            item = self._build_map(row, tube_slots=tube_slots)
+            item.mapcat_id = map_id
+            item._parent_database = mapcat_settings.database_name
+            item.pointing_model = None
+            if isinstance(row, DepthOneMap) and not self.rerun_pointing_model:
+                fits = cast(
+                    list[PointingResidual],
+                    await storage.find(PointingResidual, map_id=map_id),
                 )
-                maps.append(m)
-                self.map_ids.append(m.mapcat_id)
-                if self.track_processing:
-                    set_processing_start(m.mapcat_id, session=session)
-                if len(maps) >= self.number_to_read:
-                    break
-        self._map_list = maps
+                if fits:
+                    item.pointing_model = fits[0].residual_model
+            if self.track_processing:
+                await start_processing(storage, key, status)
+            self.map_ids.append(map_id)
+            maps.append(item)
         return maps
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[ProcessableMap]:
         return iter(self.map_list())
 
 
@@ -294,8 +212,11 @@ class IntensityMapReader(MapCatDatabaseReader):
 
     default_map_units = u.Unit("K")
     _valid_unit_equivalent = u.K
+    record_type = DepthOneMap
 
-    def _build_map(self, result):
+    def _build_map(
+        self, result: DepthOneMap, *, tube_slots: Sequence[str] = ()
+    ) -> IntensityAndInverseVarianceMap:
         mean_time_path = result.mean_time_path
         if mean_time_path is None:
             mean_time_path = result.map_path.removesuffix("_map.fits") + "_time.fits"
@@ -321,8 +242,11 @@ class RhoKappaMapReader(MapCatDatabaseReader):
 
     default_map_units = u.Unit("Jy")
     _valid_unit_equivalent = u.Jy
+    record_type = DepthOneMap
 
-    def _build_map(self, result):
+    def _build_map(
+        self, result: DepthOneMap, *, tube_slots: Sequence[str] = ()
+    ) -> RhoAndKappaMap:
         return RhoAndKappaMap(
             rho_filename=mapcat_settings.depth_one_parent / result.rho_path,
             kappa_filename=mapcat_settings.depth_one_parent / result.kappa_path,
@@ -343,8 +267,11 @@ class FluxMapReader(MapCatDatabaseReader):
 
     default_map_units = u.Unit("Jy")
     _valid_unit_equivalent = u.Jy
+    record_type = DepthOneMap
 
-    def _build_map(self, result):
+    def _build_map(
+        self, result: DepthOneMap, *, tube_slots: Sequence[str] = ()
+    ) -> FluxAndSNRMap:
         return FluxAndSNRMap(
             flux_filename=mapcat_settings.depth_one_parent / result.flux_path,
             snr_filename=mapcat_settings.depth_one_parent / result.snr_path,
@@ -375,6 +302,7 @@ class CoaddRhoKappaMapReader(MapCatDatabaseReader):
 
     default_map_units = u.Unit("Jy")
     _valid_unit_equivalent = u.Jy
+    record_type = DepthOneCoadd
 
     def __init__(self, *args, coadd_type: str | None = None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -390,25 +318,9 @@ class CoaddRhoKappaMapReader(MapCatDatabaseReader):
                 "sky-coverage rows."
             )
 
-    def build_query(self):
-        query = select(DepthOneCoaddTable)
-        if self.frequency:
-            query = query.where(DepthOneCoaddTable.frequency == self.frequency)
-        if self.coadd_type:
-            query = query.where(DepthOneCoaddTable.coadd_type == self.coadd_type)
-        query = _apply_time_binning(
-            query,
-            DepthOneCoaddTable,
-            self.start_time,
-            self.end_time,
-            self.time_binning,
-        )
-        if self.map_ids:
-            query = query.where(DepthOneCoaddTable.coadd_id.in_(self.map_ids))
-        return query.order_by(DepthOneCoaddTable.start_time)
-
-    def _build_map(self, result):
-        tube_slots = {m.tube_slot for m in result.maps if m.tube_slot}
+    def _build_map(
+        self, result: DepthOneCoadd, *, tube_slots: Sequence[str] = ()
+    ) -> CoaddRhoAndKappaMap:
         coadd_parent = mapcat_settings.depth_one_coadd_parent
         return CoaddRhoAndKappaMap(
             rho_filename=coadd_parent / result.rho_path,
@@ -426,261 +338,186 @@ class CoaddRhoKappaMapReader(MapCatDatabaseReader):
             log=self.log,
         )
 
-    def map_list(self):
-        if self._map_list is not None:
-            return self._map_list
 
-        self.log.info(
-            "CoaddRhoKappaMapReader.connecting_to_db",
-            db_url=mapcat_settings.database_name,
-        )
-
-        maps = []
-        with mapcat_settings.session() as session:
-            results = session.execute(self.build_query()).scalars().all()
-            self.log.info(
-                "CoaddRhoKappaMapReader.found_coadds", number_found=len(results)
-            )
-            if self.number_to_read is None:
-                self.number_to_read = len(results)
-            for result in results:
-                if check_if_permafailed(
-                    result.coadd_id, map_type="coadd", session=session
-                ):
-                    self.log.info(
-                        "CoaddRhoKappaMapReader.skipping_permafailed_coadd",
-                        coadd_id=result.coadd_id,
-                    )
-                    continue
-
-                if (
-                    self.track_processing
-                    and not self.rerun
-                    and check_if_processed(
-                        result.coadd_id,
-                        map_type="coadd",
-                        session=session,
-                        stale_limit=self.stale_processing_time,
-                    )
-                ):
-                    self.log.info(
-                        "CoaddRhoKappaMapReader.skipping_processed_coadd",
-                        coadd_id=result.coadd_id,
-                    )
-                    continue
-
-                m = self._build_map(result)
-                m.mapcat_id = result.coadd_id
-                m._parent_database = mapcat_settings.database_name
-                m.pointing_model = None
-                maps.append(m)
-                self.map_ids.append(m.mapcat_id)
-                if self.track_processing:
-                    set_processing_start(m.mapcat_id, map_type="coadd", session=session)
-                if len(maps) >= self.number_to_read:
-                    break
-        self._map_list = maps
-        return maps
-
-
-def _get_processing_column(map_type: MapCatMapType):
-    """Return the TimeDomainProcessingTable column for `map_type`."""
+def processing_key(map_type: MapCatMapType, mapcat_id: UUID7) -> dict[str, UUID7]:
     if map_type == "depth1_map":
-        return TimeDomainProcessingTable.map_id
+        return {"map_id": mapcat_id}
     if map_type == "coadd":
-        return TimeDomainProcessingTable.coadd_id
+        return {"coadd_id": mapcat_id}
     raise ValueError(
         f"Unknown map_type {map_type!r}; expected 'depth1_map' or 'coadd'."
     )
 
 
-def _get_processing_row(
-    mapcat_id: UUID7,
-    *,
-    map_type: MapCatMapType = "depth1_map",
-    session,
-) -> TimeDomainProcessingTable | None:
-    column = _get_processing_column(map_type)
-    query = select(TimeDomainProcessingTable).where(column == mapcat_id)
-    result = session.execute(query).one_or_none()
-    if result is None:
-        return None
-    for r in result:
-        return r
-    return None
-
-
 def check_if_permafailed(
-    mapcat_id: UUID7,
-    *,
-    map_type: MapCatMapType = "depth1_map",
-    session=None,
+    mapcat_id: UUID7, *, map_type: MapCatMapType = "depth1_map"
 ) -> bool:
-    """
-    Return True if the status of the map or coadd is "permafail". The
-    pipeline skips these maps, also with rerun=True. Only a person sets this
-    status (`mapcatreset --status permafail`).
-    """
-    if session is None:
-        session = mapcat_settings.session()
-    row = _get_processing_row(mapcat_id, map_type=map_type, session=session)
-    return row is not None and row.processing_status == "permafail"
+    """Skip a map or coadd permanently excluded by an operator."""
+    key = processing_key(map_type, mapcat_id)
+    client = mapcat_settings.client
+    return bool(
+        client.call(
+            client.backend.maps.find,
+            TimeDomainProcessing,
+            processing_status="permafail",
+            **key,
+        )
+    )
 
 
 def check_if_processed(
     mapcat_id: UUID7,
     *,
     map_type: MapCatMapType = "depth1_map",
-    session=None,
     completed_status: str = "completed",
     processing_status: str = "processing",
     stale_limit: TimeDelta = TimeDelta(2 * 3600, format="sec"),
 ) -> bool:
-    ## session is mapcat_settings.session() whatever that is
-    if session is None:
-        session = mapcat_settings.session()
-    row = _get_processing_row(mapcat_id, map_type=map_type, session=session)
+    key = processing_key(map_type, mapcat_id)
+    client = mapcat_settings.client
+    rows = client.call(client.backend.maps.find, TimeDomainProcessing, **key)
+    return already_processed(
+        rows[0] if rows else None,
+        completed_status=completed_status,
+        processing_status=processing_status,
+        stale_limit=stale_limit,
+    )
+
+
+def already_processed(
+    row: TimeDomainProcessing | None,
+    *,
+    stale_limit: TimeDelta,
+    completed_status: str = "completed",
+    processing_status: str = "processing",
+) -> bool:
     if row is None:
         return False
-    if row.processing_status == completed_status:
-        return True
-    # Use astropy Time, because sqlmodel >= 0.0.43 gives UTC-aware datetimes
-    # and older versions give naive datetimes. Time() uses UTC for both.
-    if row.processing_status == processing_status and (
-        (Time.now() - Time(row.processing_start)).to_value("s")
-        < stale_limit.to_value("s")
-    ):
-        return True
-    return False
+    return bool(
+        row.processing_status == completed_status
+        or (
+            row.processing_status == processing_status
+            and row.processing_start is not None
+            and Time.now() - Time(row.processing_start) < stale_limit
+        )
+    )
 
 
 def set_processing_start(
-    mapcat_id: UUID7,
-    *,
-    map_type: MapCatMapType = "depth1_map",
-    session=None,
-):
-    ## session is mapcat_settings.session() whatever that is
-    if session is None:
-        session = mapcat_settings.session()
-    row = _get_processing_row(mapcat_id, map_type=map_type, session=session)
+    mapcat_id: UUID7, *, map_type: MapCatMapType = "depth1_map"
+) -> None:
+    client = mapcat_settings.client
+    client.call(record_processing, client.backend.maps, mapcat_id, map_type)
+
+
+async def start_processing(
+    maps: ProvidesMapStorage, key: dict[str, UUID7], row: TimeDomainProcessing | None
+) -> None:
+    now = Time.now().to_datetime(timezone.utc)
     if row is None:
-        row = TimeDomainProcessingTable(
-            processing_status_id=uuid7.create(),
-            map_id=mapcat_id if map_type == "depth1_map" else None,
-            coadd_id=mapcat_id if map_type == "coadd" else None,
+        await maps.create(
+            TimeDomainProcessing(
+                **key, processing_status="processing", processing_start=now
+            ),
         )
-    row.processing_start = Time.now().to_datetime(timezone=timezone.utc)
-    row.processing_status = "processing"
-    session.add(row)
-    session.commit()
-    return
+    else:
+        row.processing_status = "processing"
+        row.processing_start = now
+        row.processing_end = None
+        await maps.update(row)
 
 
-def load_pointing_model(map_id: UUID7, session=None) -> PointingModel | None:
-    """Load a pointing model from the DB for a given map, or None if not found."""
-    if session is None:
-        session = mapcat_settings.session()
-    query = select(PointingResidualTable).where(PointingResidualTable.map_id == map_id)
-    result = session.execute(query).one_or_none()
-
-    if result is None:
+def load_pointing_model(map_id: UUID7) -> PointingModel | None:
+    """Load the calibrated pointing model for a depth-one map."""
+    client = mapcat_settings.client
+    rows = client.call(client.backend.maps.find, PointingResidual, map_id=map_id)
+    if not rows:
         return None
-    for row in result:
-        if row.residual_model.model_type == "constant":
-            return ConstantPointingModel(
-                ra_offset=row.residual_model.ra_offset,
-                dec_offset=row.residual_model.dec_offset,
-            )
-        elif row.residual_model.model_type == "polynomial":
-            return PolynomialPointingModel(
-                poly_order=row.residual_model.poly_order,
-                ra_model_coefficients=row.residual_model.ra_model_coefficients,
-                dec_model_coefficients=row.residual_model.dec_model_coefficients,
-            )
-    return None
+    (row,) = rows
+    return row.residual_model
 
 
 def save_pointing_model(
     map_id: UUID7,
     pointing_model: PointingModel,
     pointing_model_stats: PointingModelStats,
-    session=None,
 ) -> None:
-    """
-    Serialize a PointingModel subclass to PointingResidualTable.
-
-    Supports ``ConstantPointingModel`` and ``PolynomialPointingModel``.
-    Raises ``ValueError`` for unsupported pointing model types.
-    """
-    if session is None:
-        session = mapcat_settings.session()
-    if isinstance(pointing_model, ConstantPointingModel):
-        model = ConstantPointingModel(
-            ra_offset=pointing_model.ra_offset,
-            dec_offset=pointing_model.dec_offset,
-        )
-    elif isinstance(pointing_model, PolynomialPointingModel):
-        model = PolynomialPointingModel(
-            poly_order=pointing_model.poly_order,
-            ra_model_coefficients=pointing_model.ra_model_coefficients,
-            dec_model_coefficients=pointing_model.dec_model_coefficients,
-        )
-    else:
+    """Save a calibrated pointing model and residual statistics."""
+    if not isinstance(pointing_model, PointingModel):
         raise ValueError(
             f"Unsupported pointing model type {type(pointing_model)} for saving to DB."
         )
-    query = select(PointingResidualTable).where(PointingResidualTable.map_id == map_id)
-    result = session.execute(query).one_or_none()
-    if result is None:
-        result = [
-            PointingResidualTable(
-                map_id=map_id,
-                residual_model=model,
-                residual_stats=pointing_model_stats,
-            )
-        ]
-    for row in result:
-        row.residual_model = model
-        row.residual_stats = pointing_model_stats
-        session.add(row)
-        session.commit()
+    client = mapcat_settings.client
+    client.call(
+        store_pointing_model,
+        client.backend.maps,
+        map_id,
+        pointing_model,
+        pointing_model_stats,
+    )
+
+
+async def store_pointing_model(
+    storage: ProvidesMapStorage,
+    map_id: UUID7,
+    pointing_model: PointingModel,
+    pointing_model_stats: PointingModelStats,
+) -> None:
+    rows = cast(
+        list[PointingResidual], await storage.find(PointingResidual, map_id=map_id)
+    )
+    record = PointingResidual(
+        map_id=map_id,
+        pointing_residual_id=rows[0].pointing_residual_id if rows else None,
+        residual_model=pointing_model,
+        residual_stats=pointing_model_stats,
+    )
+    if rows:
+        await storage.update(record)
+    else:
+        await storage.create(record)
 
 
 def set_processing_end(
     mapcat_id: UUID7,
     *,
     map_type: MapCatMapType = "depth1_map",
-    session=None,
     status: str = "completed",
-):
-    """
-    Set the processing end time and `status` ("completed" or "failed") of a
-    map or coadd. Do not use this function to set "permafail".
-    """
-    ## session is mapcat_settings.session() whatever that is
-    if session is None:
-        session = mapcat_settings.session()
-    row = _get_processing_row(mapcat_id, map_type=map_type, session=session)
-    if row is None:
+) -> None:
+    """Record the end time and final status for a map with a processing start."""
+    client = mapcat_settings.client
+    client.call(record_processing, client.backend.maps, mapcat_id, map_type, status)
+
+
+async def record_processing(
+    storage: ProvidesMapStorage,
+    mapcat_id: UUID7,
+    map_type: MapCatMapType,
+    final_status: str | None = None,
+) -> None:
+    key = processing_key(map_type, mapcat_id)
+    rows = cast(
+        list[TimeDomainProcessing], await storage.find(TimeDomainProcessing, **key)
+    )
+    if final_status is None:
+        await start_processing(storage, key, rows[0] if rows else None)
+        return
+    if not rows:
         raise ValueError(
-            f"No processing_start status found for {map_type} {mapcat_id} "
-            "when trying to set processing_end."
+            f"No processing_start status found for {map_type} {mapcat_id} when trying to set processing_end."
         )
-    row.processing_end = Time.now().to_datetime(timezone=timezone.utc)
-    row.processing_status = status
-    session.add(row)
-    session.commit()
-    return
+    (row,) = rows
+    row.processing_end = Time.now().to_datetime(timezone.utc)
+    row.processing_status = final_status
+    await storage.update(row)
 
 
 def register_coadd(
-    coadd,
+    coadd: CoaddedRhoKappaMap,
     map_ids: list[UUID7],
     coadd_name: str,
     coadd_type: str,
     output_paths: dict[str, Path],
-    session=None,
 ) -> UUID7:
     """
     Register a coadd in mapcat, and link it to its depth-1 maps.
@@ -706,16 +543,13 @@ def register_coadd(
     -------
     The coadd_id of the new row.
     """
-    if session is None:
-        session = mapcat_settings.session()
-
     coadd_parent = mapcat_settings.depth_one_coadd_parent
 
     def _rel(key: str) -> str | None:
         path = output_paths.get(key)
         return str(Path(path).relative_to(coadd_parent)) if path else None
 
-    row = DepthOneCoaddTable(
+    row = DepthOneCoadd(
         coadd_name=coadd_name,
         coadd_type=coadd_type,
         map_path=_rel("flux"),
@@ -734,11 +568,19 @@ def register_coadd(
         stop_time=coadd.observation_end.to_datetime(timezone=timezone.utc),
     )
 
-    if map_ids:
-        query = select(DepthOneMapTable).where(DepthOneMapTable.map_id.in_(map_ids))
-        row.maps = list(session.execute(query).scalars().all())
-
-    session.add(row)
-    session.commit()
-    session.refresh(row)
+    client = mapcat_settings.client
+    client.call(store_coadd, client.backend.maps, row, map_ids)
     return row.coadd_id
+
+
+async def store_coadd(
+    storage: ProvidesMapStorage, row: DepthOneCoadd, map_ids: list[UUID7]
+) -> None:
+    inputs = list(dict.fromkeys(map_ids))
+    if inputs:
+        registered = await storage.select_maps(DepthOneMap, ids=inputs)
+        if len(registered) != len(inputs):
+            raise ValueError("All coadd inputs must be registered depth-one maps")
+    await storage.create(row)
+    for map_id in inputs:
+        await storage.create(DepthOneToCoadd(map_id=map_id, coadd_id=row.coadd_id))

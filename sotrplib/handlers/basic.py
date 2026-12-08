@@ -4,17 +4,14 @@ them in the pre-specified order.
 """
 
 import tempfile
-from typing import Any
+from typing import Any, Self
 
 import pyinstrument
-from typing_extensions import Self, TypeVar
 
 from .base import BaseRunner
 
-T = TypeVar("T", infer_variance=True)
 
-
-class _unmapped(tuple[T]):
+class _unmapped(tuple[object]):
     """
     Wrapper for iterables. Copied from :code:`prefect.utilities.annotations` to avoid
     hard dependency.
@@ -23,11 +20,11 @@ class _unmapped(tuple[T]):
     operation instead of being split.
     """
 
-    def __new__(cls, value: T) -> Self:
+    def __new__(cls, value: object) -> Self:
         return super().__new__(cls, (value,))
 
     @property
-    def value(self) -> T:
+    def value(self) -> object:
         return self[0]
 
     def __getitem__(self, _: object) -> Any:

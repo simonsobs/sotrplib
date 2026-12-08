@@ -82,7 +82,7 @@ class LightcurveDBOutputConfig(OutputConfig):
     override_settings: dict | None = None
     "Over-ride individual settings from the LightcurveDB environment variable setup."
     upsert_sources: bool = False
-    "Upsert sources to LightcurveDB before outputting flux measuurements. Data is taken from the crossmatches."
+    "Register an unknown crossmatched target when writing an observation. Existing sources keep their catalog metadata."
     create_instruments: bool = True
     "Create the LightcurveDB instrument (band, tube) of a measurement if it is not registered."
     telescope: str = "lat"

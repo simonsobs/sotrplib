@@ -138,7 +138,7 @@
         "sifter_type": "simple",
         "radius": "1.0 arcmin"
     },
-    "outputs": [
+    "source_outputs": [
         {
             "output_type": "lightserve",
             "hostname": "http://localhost:8001/"

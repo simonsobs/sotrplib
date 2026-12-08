@@ -23,17 +23,13 @@ dependencies = [
     "photutils<3",  # sources/finding.py reads the photutils 2 source catalog
     "structlog",
     "scikit-image",
-    "socat @ git+https://github.com/simonsobs/socat",
     "skyfield",
     "astropydantic",
     "numpydantic",
-    "mapcat @ git+https://github.com/simonsobs/mapcat",
     "pyinstrument",
-    "lightcurvedb @ git+https://github.com/simonsobs/lightcurvedb",
+    "lightcurvedb[map-tools,source-tools]>=0.2.0",
     "soauth",
     "uuid7-standard",
-    # sqlmodel>=0.0.45 rejects naive datetimes; drop once we pass tz-aware ones to mapcat.
-    "sqlmodel<0.0.45",
 ]
 
 [project.optional-dependencies]

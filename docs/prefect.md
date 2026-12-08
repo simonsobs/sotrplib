@@ -82,9 +82,9 @@ Write a file, for example `env_prefect`, that you source in the job:
 #!/bin/bash
 # Database and catalog settings for the run.
 export MAPCAT_DEPTH_ONE_PARENT='/path/to/depth1/'
-export MAPCAT_DATABASE_NAME='/path/to/mapcat.sqlite'
+export LIGHTCURVEDB_BACKEND_TYPE=sqlite
+export LIGHTCURVEDB_SQLITE_PATH='/path/to/transients.sqlite'
 export socat_client_client_type=db
-export socat_model_database_name='/path/to/socat.db'
 export TELEMETRY__ENABLE=false
 
 export sotrp_runner=prefect

@@ -3,13 +3,16 @@ Map testing
 """
 
 import os
-from pathlib import Path
-from unittest.mock import MagicMock, patch
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pytest
 from astropy import units as u
-from astropy.time import Time, TimeDelta
+from astropy.time import Time
+from lightcurvedb.client.sync import StorageClient
+from lightcurvedb.config import Settings
+from lightcurvedb.models.mapcat import DepthOneMap
+from lightcurvedb.toolkit.maps.settings import settings as mapcat_settings
 from pixell import enmap
 
 
@@ -204,46 +207,38 @@ def overlapping_map_set_2(tmp_path, overlapping_map_params):
 
 @pytest.fixture
 def db_result(separate_map_set_1):
-    """Mock DepthOneMapTable row pointing at the tmp FITS files."""
+    """A depth-one map with FITS products and a one-hour observation."""
     paths = separate_map_set_1
-    r = MagicMock()
-    r.map_id = "11111111-1111-1111-1111-111111111111"
-    r.map_path = paths["map"]
-    r.ivar_path = paths["ivar"]
-    r.rho_path = paths["rho"]
-    r.kappa_path = paths["kappa"]
-    # reuse rho/kappa as stand-ins for flux/snr (same shape, valid FITS)
-    r.flux_path = paths["rho"]
-    r.snr_path = paths["kappa"]
-    r.mean_time_path = paths["time"]
-    r.start_time = Time.now() - TimeDelta(3600, format="sec")
-    r.stop_time = Time.now()
-    r.frequency = "f090"
-    r.tube_slot = "pa5"
-    return r
+    now = datetime.now(UTC)
+    return DepthOneMap(
+        map_name="test",
+        map_path=str(paths["map"]),
+        ivar_path=str(paths["ivar"]),
+        rho_path=str(paths["rho"]),
+        kappa_path=str(paths["kappa"]),
+        flux_path=str(paths["rho"]),
+        snr_path=str(paths["kappa"]),
+        mean_time_path=str(paths["time"]),
+        ctime=now,
+        start_time=now - timedelta(hours=1),
+        stop_time=now,
+        frequency="f090",
+        tube_slot="pa5",
+    )
 
 
-@pytest.fixture
-def mock_session(db_result):
-    """Mock DB session returning one db_result row."""
-    session = MagicMock()
-    session.execute.return_value.scalars.return_value.all.return_value = [db_result]
-    return session
-
-
-@pytest.fixture
-def mock_mapcat(mock_session):
-    """
-    Patches mapcat_settings, check_if_processed, and set_processing_start so
-    that map_list() runs without a real database connection.
-    """
-    with (
-        patch("sotrplib.maps.database.mapcat_settings") as settings,
-        patch("sotrplib.maps.database.check_if_processed", return_value=False),
-        patch("sotrplib.maps.database.set_processing_start"),
-    ):
-        settings.database_name = "test_db"
-        settings.depth_one_parent = Path("/")
-        # session() is used as a context manager; wire __enter__ to our mock
-        settings.session.return_value.__enter__.return_value = mock_session
-        yield settings
+@pytest.fixture(params=["sqlite", "parquet"])
+def map_catalog(request, tmp_path, db_result, monkeypatch):
+    """A local catalog with the depth-one observation registered."""
+    settings = Settings(
+        backend_type=request.param,
+        sqlite_path=tmp_path / "test.sqlite",
+        parquet_base_path=tmp_path / "catalog",
+    )
+    with StorageClient(settings) as client:
+        client.call(client.backend.maps.create, db_result)
+        monkeypatch.setitem(mapcat_settings.__dict__, "client", client)
+        monkeypatch.setattr(
+            mapcat_settings, "depth_one_coadd_parent", tmp_path / "coadds"
+        )
+        yield client

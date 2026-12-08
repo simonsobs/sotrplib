@@ -1,4 +1,5 @@
 from typing import Literal, Optional
+from uuid import UUID
 
 import numpy as np
 import structlog
@@ -35,7 +36,7 @@ class CrossMatch(BaseModel):
     ra: AstroPydanticQuantity[u.deg] | None = None
     dec: AstroPydanticQuantity[u.deg] | None = None
     observation_time: AstroPydanticTime | None = None
-    source_id: str | UUID7
+    source_id: str | UUID
     source_type: str | None = None
     probability: float | None = None
     angular_separation: AstroPydanticQuantity[u.deg] | None = None
@@ -43,7 +44,7 @@ class CrossMatch(BaseModel):
     err_flux: AstroPydanticQuantity[u.mJy] | None = None
     frequency: AstroPydanticQuantity[u.GHz] | None = None
     catalog_name: str | None = None
-    catalog_idx: int | str | UUID7 | None = None
+    catalog_idx: int | str | UUID | None = None
     alternate_names: list[str] | None = None
 
 
@@ -57,7 +58,7 @@ class RegisteredSource(BaseSource):
     Extendedness and positional uncertainty is stored if available.
     """
 
-    source_id: str | UUID7 | None = None
+    source_id: str | UUID | None = None
     source_type: (
         Literal["extragalactic", "star", "sso", "simulated", "unknown"] | None
     ) = None
@@ -131,7 +132,7 @@ class MeasuredSource(RegisteredSource):
     instrument: str | None = None
     array: str | None = None
 
-    map_id: UUID7 | None = None
+    map_id: UUID | None = None
     "mapcat identifier of the map that gave this measurement (the map_id of "
     "a depth-1 map or the coadd_id of a coadd). None if the map is not in mapcat."
     map_name: str | None = None

@@ -1,6 +1,6 @@
 import numpy as np
 from astropy.time import Time, TimeDelta
-from mapcat.toolkit import update_sky_coverage
+from lightcurvedb.toolkit.maps import update_sky_coverage
 
 from sotrplib.maps.database import FluxMapReader, RhoKappaMapReader
 from sotrplib.sources.stacking import InverseVarianceStacking, Stacker
@@ -16,14 +16,13 @@ def check_stacked_peaks(stacked):
         assert 0.95 <= np.amax(stack.flux) <= 1.1
 
 
-def test_stacker(database_sessionmaker, create_test_maps):
+def test_stacker(map_catalog, create_test_maps):
     d1tables, sources = create_test_maps
 
-    with database_sessionmaker() as session:
-        session.add_all(d1tables)
-        session.commit()
+    for dmap in d1tables:
+        map_catalog.call(map_catalog.backend.maps.create, dmap)
 
-    update_sky_coverage.core(session=database_sessionmaker)
+    update_sky_coverage.core(map_catalog)
 
     end_time = Time("2025-01-10T00:00:00", scale="utc")
     start_time = end_time - TimeDelta(11, format="jd")

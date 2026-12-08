@@ -34,9 +34,17 @@ source .venv/bin/activate
 uv pip install .
 ```
 
-if you plan to develop, you should install the dev requirements:
+For a coordinated checkout before LightcurveDB 0.2 reaches your package index,
+install both repositories from the SOTRPLib directory in one command.
 
-`uv pip install -e ".[dev]"`
+```console
+uv pip install -e '../lightcurvedb[map-tools,source-tools]' -e .
+```
+
+To install the development tools and run the full test suite, include the
+`dev` and `prefect` extras.
+
+`uv pip install -e ".[dev,prefect]"`
 
 The pre-commit hook formats your code with `ruff` when you commit. The tests
 use `pytest`.
@@ -55,8 +63,7 @@ The pipeline can be run with the `sotrp` command:
 sotrp -c [path to config file]
 ```
 
-The default config expects environment variables to point
-to the source catalog (`socat`) and the map catalog (`mapcat`).
+The default config reads the source and map catalogs from LightcurveDB.
 
 The config file is a JSON file with the settings for each part of the
 pipeline. The top directory has example configs (`sample_*.json`).
@@ -73,17 +80,17 @@ examples.
 
 ### Setting up your source catalog (socat)
 
-sotrplib uses [socat](https://github.com/simonsobs/socat/) for the source
-catalog. socat installs commands that add catalogs to its database. For
-example, `socat-act-fits` adds an ACT FITS catalog. socat can also add
-solar-system object ephemerides from JPL Horizons in parquet format. See the
-socat README for more info.
+LightcurveDB provides the SOCat source catalog and its ingestion commands.
+For example, `socat-act-fits` adds an ACT FITS catalog. The source catalog
+also supports solar-system object ephemerides from JPL Horizons.
 
-Set the socat environment variables:
+To run both catalogs on the processing server, initialize one SQLite file.
 
 ```
 export socat_client_client_type=db
-export socat_model_database_name=socat.db
+export LIGHTCURVEDB_BACKEND_TYPE=sqlite
+export LIGHTCURVEDB_SQLITE_PATH=/path/to/transients.sqlite
+lightcurvedb-setup
 ```
 
 Then use one socat catalog in the config:
@@ -110,18 +117,14 @@ socat database.
 You can give maps directly in the config, as in
 `sample_read_unfiltered_map.json`. This is useful to test one map.
 
-For a full set of maps, use the [mapcat](https://github.com/simonsobs/mapcat)
-database. `mapcat` maintains the metadata of each map. To add ACT depth-1 maps to a
-mapcat SQLite database, set these environment variables and run the `actingest`
-command:
+The map catalog stores metadata and product paths in the same LightcurveDB
+installation. To add ACT depth-1 maps, set the map directory and ingest them.
 
 ```
 export MAPCAT_DEPTH_ONE_PARENT=/path/to/depth1/maps
-export MAPCAT_DATABASE_NAME=/path/to/mapcat.sqlite
+actingest --relative-to "$MAPCAT_DEPTH_ONE_PARENT" --glob '*/*_map.fits' --telescope act
+updatesky
 ```
-
-The first variable gives the root directory of the depth-1 maps. The second
-variable gives the database file.
 
 `sotrp-coadd` stores the coadd paths relative to a different root directory.
 Thus, the coadds can be in a different directory from the depth-1 maps:
@@ -152,8 +155,13 @@ map that the pipeline processed before.
 There is no default output. Set the outputs in the config:
 
 - `source_outputs`: the measured sources. The output types are `pickle`,
-  `json`, `cutout`, `lightcurvedb` and `lightserve`.
+  `json`, `cutout`, `parquet`, `lightcurvedb` and `lightserve`.
 - `map_outputs`: the map fields as FITS files.
+
+For upload through `lightcurvefiller`, use catalog UUIDs. The `parquet`
+output writes the same UUID in the source, lightcurve and cutout files.
+A batch that also contains named identifiers from another catalog uses
+text for the source IDs in all three files.
 
 The code for the outputs is in `sotrplib/outputs/`. The `pickle` output
 (`PickleSerializer`) writes dictionaries of lists of `MeasuredSource`

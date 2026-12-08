@@ -33,7 +33,8 @@ Environment
 `sotrp-coadd` uses these mapcat environment variables:
 
 ```
-export MAPCAT_DATABASE_NAME=/path/to/mapcat.sqlite
+export LIGHTCURVEDB_BACKEND_TYPE=sqlite
+export LIGHTCURVEDB_SQLITE_PATH=/path/to/transients.sqlite
 export MAPCAT_DEPTH_ONE_PARENT=/path/to/depth1/maps       # depth-1 paths are relative to this
 export MAPCAT_DEPTH_ONE_COADD_PARENT=/path/to/coadds      # coadd paths are relative to this
 ```
@@ -49,11 +50,10 @@ directory.
   `sotrp-coadd` does this check before the coadd work starts. If the check
   fails, the error message gives the name of the variable.
 
-The asteroid mask uses SOCat. Set these variables:
+The asteroid mask reads SOCat sources from the same database.
 
 ```
 export socat_client_client_type=db
-export socat_model_database_name=/path/to/socat.db
 ```
 
 

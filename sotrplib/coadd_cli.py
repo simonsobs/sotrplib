@@ -7,7 +7,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 
 import structlog
-from mapcat.helper import settings as mapcat_settings
+from lightcurvedb.toolkit.maps.settings import settings as mapcat_settings
 
 from sotrplib.config.coadd import CoaddSettings
 from sotrplib.maps.database import (

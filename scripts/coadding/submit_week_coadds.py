@@ -10,10 +10,12 @@ sotrplib.maps.map_coadding.stream_coadd and docs/coadding/scripts.md.
 
 import argparse
 import json
-import sqlite3
 from datetime import datetime, timezone
 from getpass import getuser
 from pathlib import Path
+
+from lightcurvedb.client.sync import StorageClient
+from lightcurvedb.config import Settings
 
 USER = getuser()
 
@@ -22,20 +24,15 @@ REPO_DIR = Path(__file__).resolve().parents[2]
 
 def get_time_range(database_name: Path) -> tuple[float, float]:
     """Return the first start_time and the last stop_time of the depth-1 maps."""
-    con = sqlite3.connect(str(database_name))
-    try:
-        cur = con.cursor()
-        cur.execute("SELECT MIN(start_time), MAX(stop_time) FROM depth_one_maps")
-        start, stop = cur.fetchone()
-    finally:
-        con.close()
-    if start is None or stop is None:
+    if not database_name.is_file():
+        raise FileNotFoundError(database_name)
+    settings = Settings(backend_type="sqlite", sqlite_path=database_name)
+    with StorageClient(settings, initialize=False) as client:
+        bounds = client.call(client.backend.maps.map_time_range)
+    if bounds is None:
         raise ValueError(f"No depth_one_maps rows found in {database_name}")
-    # SQLite gives DateTime strings. Change them to unix times.
-    return (
-        datetime.fromisoformat(start).replace(tzinfo=timezone.utc).timestamp(),
-        datetime.fromisoformat(stop).replace(tzinfo=timezone.utc).timestamp(),
-    )
+    start, stop = bounds
+    return start.timestamp(), stop.timestamp()
 
 
 def iso(unix_time: float) -> str:
@@ -169,7 +166,8 @@ source .venv/bin/activate
 
 export MAPCAT_DEPTH_ONE_PARENT={depth_one_parent}
 export MAPCAT_DEPTH_ONE_COADD_PARENT={coadd_parent}
-export MAPCAT_DATABASE_NAME={database_name}
+export LIGHTCURVEDB_BACKEND_TYPE=sqlite
+export LIGHTCURVEDB_SQLITE_PATH={database_name}
 {socat_env}
 srun --overlap sotrp-coadd -c {config_file} > {log_file} 2>&1
 """
@@ -183,7 +181,7 @@ def parse_args():
         "--database-name",
         type=Path,
         required=True,
-        help="Path to the mapcat sqlite database, e.g. .../out_deep56/mapcat.sqlite",
+        help="LightcurveDB SQLite file containing the map catalog.",
     )
     p.add_argument(
         "--depth-one-parent",

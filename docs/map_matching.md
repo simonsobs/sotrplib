@@ -358,7 +358,7 @@ parallel.
 
 ```console
 python scripts/depth1_map_analysis/slurm_wrapper_map_matching_by_observation.py \
-    --mapcat /path/to/mapcat.sqlite \
+    --mapcat /path/to/transients.sqlite \
     --out-dir /path/to/outputs/ \
     --code-dir /path/to/sotrplib/checkout \
     --venv /path/to/sotrplib/.venv \
