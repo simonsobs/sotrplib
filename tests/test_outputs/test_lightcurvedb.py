@@ -137,14 +137,18 @@ def test_output_creates_unregistered_source_when_upsert_enabled(
     assert fluxes.iloc[0]["flux"] == pytest.approx(0.042)
 
 
+@pytest.mark.parametrize("empty_source_table_exists", [False, True])
 def test_output_skips_unregistered_source_when_upsert_disabled(
-    tmp_path, lightcurvedb_settings
+    tmp_path, lightcurvedb_settings, empty_source_table_exists
 ):
     """A socat_id with no matching lightcurvedb source (get_by_socat_id
     misses) should be skipped, not raise, when upsert_sources=False."""
     socat_id = uuid7.create()
     candidate = make_candidate(socat_id, flux_mjy=42.0, with_thumbnail=False)
     output = LightcurveDBOutput(settings=lightcurvedb_settings, upsert_sources=False)
+    sources_path = tmp_path / "sources.parquet"
+    if empty_source_table_exists:
+        pd.DataFrame(columns=["socat_id"]).to_parquet(sources_path)
 
     # Must not raise, even though the source was never registered.
     output.output(
@@ -155,7 +159,8 @@ def test_output_skips_unregistered_source_when_upsert_disabled(
         map_name="test_map",
     )
 
-    assert not (tmp_path / "sources.parquet").exists()
+    if sources_path.exists():
+        assert pd.read_parquet(sources_path).empty
     assert not any((tmp_path / "fluxes").glob("*.parquet"))
 
 
