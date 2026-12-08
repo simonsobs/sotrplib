@@ -36,7 +36,6 @@ from sotrplib.sources.core import (
 from sotrplib.sources.force import EmptyForcedPhotometry
 from sotrplib.sources.sources import MeasuredSource
 from sotrplib.sources.subtractor import EmptySourceSubtractor, SourceSubtractor
-from sotrplib.utils.utils import get_fwhm
 
 __all__ = ["BaseRunner"]
 
@@ -118,8 +117,7 @@ class BaseRunner:
     def build_map(self, input_map: ProcessableMap) -> ProcessableMap:
         self.profilable_task(input_map.build)()
         output_map = input_map
-        if not np.any(output_map.hits > 0):
-            input_map.add_flag(MapFlag(code="no_hits"))
+        if not input_map.check_hits():
             if input_map._parent_database is not None:
                 self.profilable_task(set_processing_end)(
                     input_map.mapcat_id, map_type=input_map.map_type
@@ -233,8 +231,7 @@ class BaseRunner:
                 self.profilable_task(input_map.finalize)()
             else:
                 return None
-            if getattr(input_map, "time_mean", None) is None:
-                input_map.add_flag(MapFlag(code="no_time_map"))
+            input_map.flag_missing_time_map()
 
             injected_sources, input_map = self.profilable_task(
                 self.source_injector.inject
@@ -249,27 +246,21 @@ class BaseRunner:
                 input_map=input_map, catalogs=self.source_catalogs
             )
 
-            cached = getattr(input_map, "pointing_model", None)
+            cached = input_map.pointing_model
             if isinstance(cached, (ConstantPointingModel | PolynomialPointingModel)):
                 pointing_model = cached
+                pointing_model_stats = input_map.pointing_model_stats
+                if (
+                    isinstance(cached, PolynomialPointingModel)
+                    and pointing_model_stats is not None
+                    and pointing_model_stats.n_sources is None
+                ):
+                    # Older polynomial rows stored model scatter, not residuals.
+                    pointing_model_stats = None
             else:
                 pointing_model, pointing_model_stats = self.profilable_task(
                     self.pointing_residual_model.build_model
                 )(pointing_sources=pointing_sources)
-                if not pointing_model_stats.n_sources and not isinstance(
-                    self.pointing_residual_model, EmptyPointingOffset
-                ):
-                    input_map.add_flag(MapFlag(code="pointing_not_corrected"))
-                residuals_flag = self.pointing_residual_model.residuals_flag(
-                    pointing_model_stats,
-                    fwhm=get_fwhm(
-                        freq=input_map.frequency,
-                        arr=input_map.array,
-                        instrument=input_map.instrument,
-                    ),
-                )
-                if residuals_flag is not None:
-                    input_map.add_flag(residuals_flag)
                 # The key of the pointing-residual table is the depth-1
                 # map_id. Thus, do not save the model of a coadd.
                 if (
@@ -279,6 +270,17 @@ class BaseRunner:
                     save_pointing_model(
                         input_map.mapcat_id, pointing_model, pointing_model_stats
                     )
+
+            if pointing_model_stats is not None:
+                if not pointing_model_stats.n_sources and not isinstance(
+                    self.pointing_residual_model, EmptyPointingOffset
+                ):
+                    input_map.add_flag(MapFlag(code="pointing_not_corrected"))
+                residuals_flag = self.pointing_residual_model.residuals_flag(
+                    pointing_model_stats, input_map=input_map
+                )
+                if residuals_flag is not None:
+                    input_map.add_flag(residuals_flag)
 
             forced_photometry_candidates = self.profilable_task(
                 self.forced_photometry.force

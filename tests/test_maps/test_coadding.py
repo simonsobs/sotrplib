@@ -843,6 +843,37 @@ def test_coadd_excludes_bad_inputs(overlapping_map_set_1, overlapping_map_set_2)
     assert MapFlag(code="input_excluded", detail="1: map.no_hits") in coadd.flags
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("code", ["no_hits", "no_time_map"])
+def test_coadd_filters_flags_derived_from_input_maps(
+    overlapping_map_set_1, overlapping_map_set_2, tmp_path, stream, code
+):
+    start = Time("2025-10-10", format="iso")
+    kept = _rho_kappa_map(overlapping_map_set_1, 0, start)
+    excluded = _rho_kappa_map(overlapping_map_set_2, 1, start)
+    if code == "no_hits":
+        kappa = enmap.read_map(str(excluded.kappa_filename))
+        kappa[:] = 0
+        excluded.kappa_filename = tmp_path / "zero_kappa.fits"
+        enmap.write_map(str(excluded.kappa_filename), kappa)
+    else:
+        excluded.time_filename = None
+    coadder = RhoKappaMapCoadder(
+        input_flag_filter=FlagFilter(exclude_flags=[f"map.{code}"])
+    )
+
+    if stream:
+        coadd, ids, failed = stream_coadd([kept, excluded], [], coadder)
+        assert ids == [0]
+        assert failed == [1]
+    else:
+        coadd = coadder.coadd_maps([kept, excluded])
+
+    assert MapFlag(code=code) in excluded.flags
+    assert MapFlag(code="input_excluded", detail=f"1: map.{code}") in coadd.flags
+    assert coadd.map_ids == [0]
+
+
 def test_input_flag_filter_config():
     from pydantic import ValidationError
 

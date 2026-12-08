@@ -10,6 +10,9 @@ from itertools import combinations
 import numpy as np
 import pytest
 from astropy import units as u
+from mapcat.pointing.base import PointingModelStats
+from mapcat.pointing.const import ConstantPointingModel
+from mapcat.pointing.poly import PolynomialPointingModel
 
 from sotrplib.flags import FlagDefinition, MapFlag, Severity
 from sotrplib.handlers.basic import PipelineRunner
@@ -507,6 +510,49 @@ def test_default_matcher_writes_each_map_after_its_analysis(empty_map):
 
     assert events == ["analyze", "output", "analyze", "output"]
     assert results == []
+
+
+def test_analysis_without_frequency_works_with_pointing_checks_disabled(empty_map):
+    empty_map.frequency = None
+    runner = _recording_runner([], EmptyMapMatcher())
+
+    assert runner.analyze_map(empty_map, []) is not None
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_analysis_flags_high_pointing_residuals(empty_map, monkeypatch, cached):
+    model = ConstantPointingModel(ra_offset=0 * u.deg, dec_offset=0 * u.deg)
+    stats = PointingModelStats(
+        stddev_ra_offset=3 * u.arcmin, stddev_dec_offset=0 * u.arcmin, n_sources=6
+    )
+    if cached:
+        empty_map.pointing_model = model
+        empty_map.pointing_model_stats = stats
+    runner = _recording_runner([], EmptyMapMatcher())
+    runner.pointing_residual_model = ConstantPointingOffset()
+
+    def build_model(pointing_sources):
+        assert not cached
+        return model, stats
+
+    monkeypatch.setattr(runner.pointing_residual_model, "build_model", build_model)
+
+    result = runner.analyze_map(empty_map, [])
+
+    assert any(flag.code == "pointing_residuals_high" for flag in result.flags)
+
+
+def test_analysis_ignores_legacy_polynomial_model_scatter(empty_map):
+    empty_map.pointing_model = PolynomialPointingModel(poly_order=1)
+    empty_map.pointing_model_stats = PointingModelStats(
+        stddev_ra_offset=3 * u.arcmin, stddev_dec_offset=0 * u.arcmin
+    )
+    runner = _recording_runner([], EmptyMapMatcher())
+    runner.pointing_residual_model = ConstantPointingOffset()
+
+    result = runner.analyze_map(empty_map, [])
+
+    assert all(not flag.code.startswith("pointing_") for flag in result.flags)
 
 
 def test_hold_all_maps_writes_after_all_analyses(empty_map):

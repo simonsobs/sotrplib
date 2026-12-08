@@ -22,13 +22,42 @@ from sotrplib.sources.sources import MeasuredSource
 from .core import SourceOutput
 
 UTC = TimezoneInfo(tzname="utc")
+SOURCE_COLUMNS = ("ra", "dec", "source_id", "name", "variable", "extra")
+LIGHTCURVE_COLUMNS = (
+    "ra",
+    "dec",
+    "ra_uncertainty",
+    "dec_uncertainty",
+    "source_id",
+    "name",
+    "flux",
+    "flux_err",
+    "time",
+    "measurement_id",
+    "frequency",
+    "module",
+    "map_id",
+    "extra",
+    "flags",
+    "flag_overrides",
+)
+CUTOUT_COLUMNS = (
+    "source_id",
+    "measurement_id",
+    "name",
+    "time",
+    "data",
+    "units",
+    "frequency",
+    "module",
+    "map_id",
+    "flags",
+    "flag_overrides",
+)
 
 
 def _uint32_masks(df: pd.DataFrame) -> pd.DataFrame:
     """lightcurvedb needs flags and flag_overrides as uint32, also with no rows."""
-    for name in ("flags", "flag_overrides"):
-        if name not in df.columns:
-            df[name] = 0
     return df.astype({"flags": "uint32", "flag_overrides": "uint32"})
 
 
@@ -102,9 +131,7 @@ class ParquetOutput(SourceOutput):
                     },
                 }
 
-        df = pd.DataFrame.from_dict(output_data.values(), orient="columns")
-
-        return df
+        return pd.DataFrame(output_data.values(), columns=SOURCE_COLUMNS)
 
     def create_lightcurves(
         self, measured: Iterable[MeasuredSource], map_id: UUID7 | None
@@ -153,9 +180,7 @@ class ParquetOutput(SourceOutput):
                 }
             )
 
-        df = pd.DataFrame.from_dict(output_data, orient="columns")
-
-        return df
+        return pd.DataFrame(output_data, columns=LIGHTCURVE_COLUMNS)
 
     def create_sifter_lightcurves(
         self, sifter_result: SifterResult, map_id: UUID7 | None
@@ -211,9 +236,7 @@ class ParquetOutput(SourceOutput):
                 }
             )
 
-        df = pd.DataFrame.from_dict(output_data, orient="columns")
-
-        return df
+        return pd.DataFrame(output_data, columns=CUTOUT_COLUMNS)
 
     def output(
         self,
@@ -244,8 +267,13 @@ class ParquetOutput(SourceOutput):
         output_sifter_lightcurves = self.create_sifter_lightcurves(
             sifter_result, map_id=mapcat_id
         )
-        combined_df = pd.concat(
-            [output_lightcurves, output_sifter_lightcurves], ignore_index=True
+        populated = [
+            table
+            for table in (output_lightcurves, output_sifter_lightcurves)
+            if not table.empty
+        ]
+        combined_df = (
+            pd.concat(populated, ignore_index=True) if populated else output_lightcurves
         )
         _uint32_masks(combined_df).to_parquet(
             self._lightcurve_filename(map_id=mapcat_id, map_name=map_name),
