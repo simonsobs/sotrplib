@@ -2,6 +2,7 @@
 Tests the parquet output backend.
 """
 
+import asyncio
 from io import BytesIO
 
 import pandas as pd
@@ -182,8 +183,7 @@ def test_flag_filter_applies_to_all_tables(tmp_path, candidate):
     assert len(sources) == 1
 
 
-@pytest.mark.asyncio
-async def test_fully_filtered_lightcurve_can_be_ingested(tmp_path, candidate):
+def test_fully_filtered_lightcurve_can_be_ingested(tmp_path, candidate):
     candidate.add_flag(MapFlag(code="pointing_residuals_high"))
     output = ParquetOutput(
         directory=tmp_path, flag_filter=FlagFilter(exclude_severity="BAD")
@@ -197,4 +197,4 @@ async def test_fully_filtered_lightcurve_can_be_ingested(tmp_path, candidate):
     path = tmp_path / "filtered_lightcurves.parquet"
     assert pd.read_parquet(path).empty
     storage = PandasFluxMeasurementStorage(tmp_path / "ingested")
-    await storage.ingest_dataframe(BytesIO(path.read_bytes()))
+    asyncio.run(storage.ingest_dataframe(BytesIO(path.read_bytes())))
