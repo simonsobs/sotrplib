@@ -16,6 +16,7 @@ from pixell import enmap
 from structlog.types import FilteringBoundLogger
 
 from sotrplib.filters.filters import matched_filter_depth1_map
+from sotrplib.flags import MapFlag
 from sotrplib.maps.core import (
     MatchedFilteredIntensityAndInverseVarianceMap,
     ProcessableMap,
@@ -168,6 +169,7 @@ class AsteroidMasker(MapPreprocessor):
 
         if asteroid_mask is None:
             log.error("AsteroidMasker.preprocess.no_method_available")
+            input_map.add_flag(MapFlag(code="mask_not_applied", detail="asteroid"))
             return input_map
 
         input_map.mask = (
@@ -330,6 +332,7 @@ class EdgeMask(MapPreprocessor):
             self.log.error(
                 "EdgeMask.preprocess.get_mask_map.no_attribute", mask_on=self.mask_on
             )
+            input_map.add_flag(MapFlag(code="mask_not_applied", detail="edge"))
             return input_map
 
         edge_mask = mask_edge(imap=mask_map, pix_num=number_of_pixels)
@@ -363,6 +366,7 @@ class GalaxyMask(MapPreprocessor):
                 "GalaxyMask.preprocess.no_mask",
                 message="No mask provided for GalaxyMask preprocessor",
             )
+            input_map.add_flag(MapFlag(code="mask_not_applied", detail="galaxy"))
             return input_map
 
         if self.mask_map is None and self.mask_path is not None:

@@ -7,6 +7,7 @@ from astropy.coordinates import SkyCoord
 from astropy.time import Time, TimeDelta
 from pixell import enmap
 
+from sotrplib.flags import FlagFilter, MapFlag, Severity
 from sotrplib.maps.core import (
     CoaddedRhoKappaMap,
     IntensityAndInverseVarianceMap,
@@ -716,3 +717,148 @@ def test_map_type_distinguishes_depth1_maps_from_coadds(separate_map_set_1):
         frequency="f090",
     )
     assert coadd.map_type == "coadd"
+
+
+@pytest.mark.parametrize("coadder_class", [IntensityMapCoadder, RhoKappaMapCoadder])
+def test_single_map_coadd_flags(separate_map_set_1, coadder_class):
+    start_time = Time("2025-10-10", format="iso")
+    if coadder_class is IntensityMapCoadder:
+        input_map = IntensityAndInverseVarianceMap(
+            intensity_filename=separate_map_set_1["map"],
+            inverse_variance_filename=separate_map_set_1["ivar"],
+            time_filename=separate_map_set_1["time"],
+            frequency="f090",
+            start_time=start_time,
+            end_time=start_time + TimeDelta(3600, format="sec"),
+        )
+    else:
+        input_map = RhoAndKappaMap(
+            rho_filename=separate_map_set_1["rho"],
+            kappa_filename=separate_map_set_1["kappa"],
+            time_filename=separate_map_set_1["time"],
+            frequency="f090",
+            start_time=start_time,
+            end_time=start_time + TimeDelta(3600, format="sec"),
+        )
+    input_map.add_flag(MapFlag(code="units_from_config", detail="uK_CMB"))
+
+    coadd = coadder_class(frequencies=["f090"]).coadd(input_maps=[input_map])[0]
+
+    assert MapFlag(code="single_map_coadd") in coadd.flags
+    ## the coadd does not get the flags of its input maps
+    assert MapFlag(code="units_from_config", detail="uK_CMB") not in coadd.flags
+    assert MapFlag(code="single_map_coadd") not in input_map.flags
+
+
+def test_coadd_excludes_flagged_inputs(overlapping_map_set_1, overlapping_map_set_2):
+    start_time = Time("2025-10-10", format="iso")
+    maps = [
+        _rho_kappa_map(p, i, start_time)
+        for i, p in enumerate([overlapping_map_set_1, overlapping_map_set_2])
+    ]
+    maps[1].add_flag(MapFlag(code="no_time_offset"))
+    coadder = RhoKappaMapCoadder(
+        frequencies=["f090"],
+        input_flag_filter=FlagFilter(exclude_flags=["map.no_time_offset"]),
+    )
+
+    coadd = coadder.coadd(maps)[0]
+
+    assert coadd.map_ids == [0]
+    assert MapFlag(code="single_map_coadd") in coadd.flags
+    assert MapFlag(code="input_excluded", detail="1: map.no_time_offset") in coadd.flags
+    assert not [f for f in coadd.flags if f.code == "no_time_offset"]
+
+
+def test_coadd_all_inputs_excluded(separate_map_set_1):
+    m = _rho_kappa_map(separate_map_set_1, 0, Time("2025-10-10", format="iso"))
+    m.add_flag(MapFlag(code="no_time_offset"))
+    coadder = RhoKappaMapCoadder(
+        frequencies=["f090"],
+        input_flag_filter=FlagFilter(exclude_flags=["map.no_time_offset"]),
+    )
+    assert coadder.coadd([m]) == []
+
+
+def test_stream_coadd_excludes_flagged_inputs(
+    overlapping_map_set_1, overlapping_map_set_2
+):
+    start_time = Time("2025-10-10", format="iso")
+    maps = [
+        _rho_kappa_map(p, i, start_time)
+        for i, p in enumerate([overlapping_map_set_1, overlapping_map_set_2])
+    ]
+    maps[0].add_flag(MapFlag(code="no_time_offset"))
+
+    coadd, map_ids, failed_map_ids = stream_coadd(
+        maps=maps,
+        preprocessors=[],
+        coadder=RhoKappaMapCoadder(
+            frequencies=["f090"],
+            input_flag_filter=FlagFilter(exclude_flags=["map.no_time_offset"]),
+        ),
+    )
+
+    assert map_ids == [1]
+    ## excluded maps count as failed, so mapcat marks them failed
+    assert failed_map_ids == [0]
+    assert MapFlag(code="input_excluded", detail="0: map.no_time_offset") in coadd.flags
+
+
+def test_stream_coadd_does_not_check_running_coadd(
+    overlapping_map_set_1, overlapping_map_set_2
+):
+    start_time = Time("2025-10-10", format="iso")
+    maps = [
+        _rho_kappa_map(p, i, start_time)
+        for i, p in enumerate([overlapping_map_set_1, overlapping_map_set_2])
+    ]
+    ## the running coadd has single_map_coadd after the first map
+    coadd, map_ids, _ = stream_coadd(
+        maps=maps,
+        preprocessors=[],
+        coadder=RhoKappaMapCoadder(
+            frequencies=["f090"],
+            input_flag_filter=FlagFilter(exclude_flags=["map.single_map_coadd"]),
+        ),
+    )
+    assert map_ids == [0, 1]
+
+
+def test_coadd_excludes_bad_inputs(overlapping_map_set_1, overlapping_map_set_2):
+    start_time = Time("2025-10-10", format="iso")
+    maps = [
+        _rho_kappa_map(p, i, start_time)
+        for i, p in enumerate([overlapping_map_set_1, overlapping_map_set_2])
+    ]
+    maps[0].add_flag(MapFlag(code="units_from_config"))  # WARNING: kept
+    maps[1].add_flag(MapFlag(code="no_hits"))  # BAD: excluded
+    coadder = RhoKappaMapCoadder(
+        frequencies=["f090"], input_flag_filter=FlagFilter(exclude_severity="bad")
+    )
+
+    coadd = coadder.coadd(maps)[0]
+
+    assert coadd.map_ids == [0]
+    assert MapFlag(code="input_excluded", detail="1: map.no_hits") in coadd.flags
+
+
+def test_input_flag_filter_config():
+    from pydantic import ValidationError
+
+    from sotrplib.config.map_coadding import RhoKappaMapCoadderConfig
+
+    config = RhoKappaMapCoadderConfig(
+        input_flag_filter={
+            "exclude_severity": "BAD",
+            "exclude_flags": ["map.no_time_offset"],
+        }
+    )
+    coadder = config.to_coadder()
+    assert coadder.input_flag_filter.exclude_severity == Severity.BAD
+    assert coadder.input_flag_filter.exclude_flags == ["map.no_time_offset"]
+    assert RhoKappaMapCoadderConfig().to_coadder().input_flag_filter == FlagFilter()
+    with pytest.raises(ValidationError):
+        RhoKappaMapCoadderConfig(
+            input_flag_filter={"exclude_flags": ["map.not_a_flag"]}
+        )
