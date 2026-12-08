@@ -52,6 +52,11 @@ class MapCoadder(ABC):
 
     def excluded_by(self, input_map: ProcessableMap) -> MapFlag | None:
         """The first flag of `input_map` that input_flag_filter excludes, or None."""
+        # Inspect the data only for flags the filter can reject.
+        if not self.input_flag_filter.keep([MapFlag(code="no_hits")]):
+            input_map.check_hits()
+        if not self.input_flag_filter.keep([MapFlag(code="no_time_map")]):
+            input_map.flag_missing_time_map()
         return self.input_flag_filter.rejecting(input_map.flags)
 
     def select_inputs(
@@ -382,11 +387,11 @@ def stream_coadd(
         filtered = raw_map
         try:
             raw_map.build()
-            for preprocessor in preprocessors:
-                filtered = preprocessor.preprocess(input_map=filtered)
-
-            ## After the preprocessors, so that their flags also count.
-            flag = coadder.excluded_by(filtered)
+            flag = coadder.excluded_by(raw_map)
+            if flag is None and preprocessors:
+                for preprocessor in preprocessors:
+                    filtered = preprocessor.preprocess(input_map=filtered)
+                flag = coadder.excluded_by(filtered)
             if flag is not None:
                 log.info("stream_coadd.map_excluded", mapcat_id=map_id, flag=str(flag))
                 excluded.append(

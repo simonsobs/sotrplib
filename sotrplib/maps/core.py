@@ -12,20 +12,19 @@ import structlog
 from astropy.coordinates import SkyCoord
 from astropy.time import Time, TimeDelta
 from astropy.units import Unit
-from mapcat.pointing.const import ConstantPointingModel
+from mapcat.pointing.base import PointingModelStats
 from pixell import enmap
 from pixell.enmap import ndmap
 from structlog.types import FilteringBoundLogger
 from uuid7 import UUID as UUID7
 
 from sotrplib.flags import MapFlag
+from sotrplib.maps.pointing import PointingModel
 from sotrplib.maps.utils import (
     enmap_box_to_skycoord,
     pixell_map_union,
     skycoord_box_to_enmap_box,
 )
-
-PointingModel = ConstantPointingModel
 
 # Selects the TimeDomainProcessingTable column for the mapcat_id.
 MapCatMapType = Literal["depth1_map", "coadd"]
@@ -112,7 +111,8 @@ class ProcessableMap(ABC):
     _parent_database: Path | None = None
     "Path to the parent database for this map, if any"
 
-    _pointing_model: PointingModel | None = None
+    pointing_model: PointingModel | None = None
+    pointing_model_stats: PointingModelStats | None = None
 
     _available_maps: tuple[str, ...] = ("flux", "snr")
     "Ordered attribute names searched by bbox to find a loaded map."
@@ -128,6 +128,17 @@ class ProcessableMap(ABC):
         """Add a flag. Do nothing if the map has the same flag."""
         if flag not in self.flags:
             self.flags.append(flag)
+
+    def check_hits(self) -> bool:
+        """Record an empty map and return whether it has any hits."""
+        has_hits = bool(np.any(self.hits > 0))
+        if not has_hits:
+            self.add_flag(MapFlag(code="no_hits"))
+        return has_hits
+
+    def flag_missing_time_map(self) -> None:
+        if getattr(self, "time_mean", None) is None:
+            self.add_flag(MapFlag(code="no_time_map"))
 
     def release(self):
         """
@@ -725,6 +736,8 @@ class MatchedFilteredIntensityAndInverseVarianceMap(ProcessableMap):
         if self.prefiltered_map.mapcat_id is not None:
             self.mapcat_id = self.prefiltered_map.mapcat_id
         self._parent_database = self.prefiltered_map._parent_database
+        self.pointing_model = self.prefiltered_map.pointing_model
+        self.pointing_model_stats = self.prefiltered_map.pointing_model_stats
         self._hits = self.prefiltered_map._hits
         self.map_resolution = u.Quantity(
             abs(self.rho.wcs.wcs.cdelt[0]), self.rho.wcs.wcs.cunit[0]

@@ -20,6 +20,7 @@ import uuid7
 from lightcurvedb.config import Settings
 from lightcurvedb.models.source import Source
 
+from sotrplib.flags import FlagFilter, ForcedPhotometryFlag
 from sotrplib.outputs.lightcurvedb import LightcurveDBOutput, lightcurvedb_ra
 from sotrplib.sifter.core import SifterResult
 
@@ -136,14 +137,18 @@ def test_output_creates_unregistered_source_when_upsert_enabled(
     assert fluxes.iloc[0]["flux"] == pytest.approx(0.042)
 
 
+@pytest.mark.parametrize("empty_source_table_exists", [False, True])
 def test_output_skips_unregistered_source_when_upsert_disabled(
-    tmp_path, lightcurvedb_settings
+    tmp_path, lightcurvedb_settings, empty_source_table_exists
 ):
     """A socat_id with no matching lightcurvedb source (get_by_socat_id
     misses) should be skipped, not raise, when upsert_sources=False."""
     socat_id = uuid7.create()
     candidate = make_candidate(socat_id, flux_mjy=42.0, with_thumbnail=False)
     output = LightcurveDBOutput(settings=lightcurvedb_settings, upsert_sources=False)
+    sources_path = tmp_path / "sources.parquet"
+    if empty_source_table_exists:
+        pd.DataFrame(columns=["socat_id"]).to_parquet(sources_path)
 
     # Must not raise, even though the source was never registered.
     output.output(
@@ -154,7 +159,8 @@ def test_output_skips_unregistered_source_when_upsert_disabled(
         map_name="test_map",
     )
 
-    assert not (tmp_path / "sources.parquet").exists()
+    if sources_path.exists():
+        assert pd.read_parquet(sources_path).empty
     assert not any((tmp_path / "fluxes").glob("*.parquet"))
 
 
@@ -302,3 +308,32 @@ def test_output_does_not_create_instruments_when_disabled(
     )
 
     assert _instruments(lightcurvedb_settings) == set()
+
+
+def test_output_writes_flags_and_applies_flag_filter(tmp_path, lightcurvedb_settings):
+    socat_id = uuid7.create()
+    lc_source_id = _register_socat_source(lightcurvedb_settings, socat_id)
+
+    good = make_candidate(socat_id, flux_mjy=10.0, with_thumbnail=False)
+    good.add_flag(ForcedPhotometryFlag(code="wide_fit"))
+    bad = make_candidate(socat_id, flux_mjy=20.0, with_thumbnail=False)
+    bad.add_flag(ForcedPhotometryFlag(code="poor_fit"))
+
+    output = LightcurveDBOutput(
+        settings=lightcurvedb_settings,
+        flag_filter=FlagFilter(exclude_severity="BAD"),
+    )
+    output.output(
+        forced_photometry_candidates=[good, bad],
+        sifter_result=SifterResult(
+            source_candidates=[], transient_candidates=[], noise_candidates=[]
+        ),
+        map_name="test_map",
+    )
+
+    fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{lc_source_id}.parquet")
+    assert len(fluxes) == 1
+    assert fluxes.iloc[0]["flux"] == pytest.approx(0.010)
+    assert list(fluxes.iloc[0]["extra"]["flags"]) == ["forced.wide_fit"]
+    assert fluxes.iloc[0]["flags"] == 0  # wide_fit is WARNING: no bit
+    assert fluxes.iloc[0]["flag_overrides"] == 0

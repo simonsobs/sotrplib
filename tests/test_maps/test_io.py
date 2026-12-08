@@ -11,6 +11,8 @@ import pytest
 import uuid7
 from astropy import units as u
 from astropy.time import Time, TimeDelta
+from mapcat.pointing.base import PointingModelStats
+from mapcat.pointing.const import ConstantPointingModel
 
 from sotrplib.config.maps import InverseVarianceMapConfig, RhoKappaMapConfig
 from sotrplib.handlers.basic import PipelineRunner
@@ -19,6 +21,7 @@ from sotrplib.maps.core import (
     CoaddRhoAndKappaMap,
     FluxAndSNRMap,
     IntensityAndInverseVarianceMap,
+    MatchedFilteredIntensityAndInverseVarianceMap,
     RhoAndKappaMap,
 )
 from sotrplib.maps.database import (
@@ -396,6 +399,32 @@ def test_map_list_flux_type(mock_mapcat):
 def test_map_list_sets_mapcat_id(mock_mapcat, db_result):
     maps = IntensityMapReader().map_list()
     assert maps[0].mapcat_id == db_result.map_id
+
+
+def test_cached_pointing_solution_survives_matched_filter(
+    mock_mapcat, mock_session, separate_map_set_1
+):
+    model = ConstantPointingModel(ra_offset=0 * u.deg, dec_offset=0 * u.deg)
+    stats = PointingModelStats(
+        stddev_ra_offset=3 * u.arcmin, stddev_dec_offset=0 * u.arcmin, n_sources=6
+    )
+    mock_session.execute.return_value.scalar_one_or_none.return_value = SimpleNamespace(
+        residual_model=model, residual_stats=stats
+    )
+    (raw_map,) = IntensityMapReader().map_list()
+    raw_map.intensity_filename = separate_map_set_1["map"]
+    raw_map.inverse_variance_filename = separate_map_set_1["ivar"]
+    raw_map.time_filename = separate_map_set_1["time"]
+    raw_map.build()
+    filtered = MatchedFilteredIntensityAndInverseVarianceMap(
+        rho=raw_map.intensity,
+        kappa=raw_map.inverse_variance,
+        flux_units=u.Jy,
+        prefiltered_map=raw_map,
+    )
+
+    assert filtered.pointing_model == model
+    assert filtered.pointing_model_stats == stats
 
 
 def test_map_list_appends_mapcat_id(mock_mapcat, db_result):

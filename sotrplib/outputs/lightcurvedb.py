@@ -14,12 +14,13 @@ from lightcurvedb.models.exceptions import (
     InstrumentNotFoundException,
     SourceNotFoundException,
 )
-from lightcurvedb.models.flux import FluxMeasurement
+from lightcurvedb.models.flux import FluxMeasurement, MeasurementMetadata
 from lightcurvedb.models.instrument import Instrument
 from lightcurvedb.models.source import Source
 from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 
+from sotrplib.flags import FlagFilter, flag_mask
 from sotrplib.sifter.core import SifterResult
 from sotrplib.sims.sim_sources import SimulatedSource
 from sotrplib.sources.sources import MeasuredSource
@@ -52,9 +53,11 @@ class LightcurveDBOutput(SourceOutput):
         create_instruments: bool = True,
         telescope: str = "lat",
         instrument: str = "latr",
+        flag_filter: FlagFilter | None = None,
         log: FilteringBoundLogger | None = None,
     ):
         self.settings = settings
+        self.flag_filter = flag_filter or FlagFilter()
         self.upsert_sources = upsert_sources
         self.create_instruments = create_instruments
         self.telescope = telescope
@@ -209,13 +212,8 @@ class LightcurveDBOutput(SourceOutput):
                 if input_measurement.err_flux is not None
                 else 0.0
             ),
-            extra={
-                "map_id": (
-                    input_measurement.map_id
-                    if input_measurement.map_id is not None
-                    else mapcat_id
-                ),
-            },
+            extra=MeasurementMetadata(flags=[str(f) for f in input_measurement.flags]),
+            flags=flag_mask(input_measurement.flags),
         )
 
         cutout = (
@@ -238,6 +236,7 @@ class LightcurveDBOutput(SourceOutput):
                 frequency=frequency,
                 module=module,
                 source_id=source_id,
+                flags=fm.flags,
             )
             if input_measurement.thumbnail is not None
             else None
@@ -356,6 +355,10 @@ class LightcurveDBOutput(SourceOutput):
         pointing_sources: list[MeasuredSource] = [],  # for compatibility
         injected_sources: list[SimulatedSource] = [],  # for compatibility
     ):
+        n_input = len(forced_photometry_candidates)
+        forced_photometry_candidates = self.flag_filter.apply(
+            forced_photometry_candidates
+        )
         total_uploads = len(forced_photometry_candidates)
 
         successful_uploads = asyncio.run(
@@ -370,4 +373,5 @@ class LightcurveDBOutput(SourceOutput):
             "lightcurvedb.output.completed",
             successful_uploads=successful_uploads,
             total_uploads=total_uploads,
+            excluded_by_flags=n_input - total_uploads,
         )

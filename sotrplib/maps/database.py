@@ -271,11 +271,10 @@ class MapCatDatabaseReader(ABC):
                 m = self._build_map(result)
                 m.mapcat_id = result.map_id
                 m._parent_database = mapcat_settings.database_name
-                m.pointing_model = (
-                    None
-                    if self.rerun_pointing_model
-                    else load_pointing_model(m.mapcat_id, session=session)
-                )
+                if not self.rerun_pointing_model:
+                    m.pointing_model, m.pointing_model_stats = load_pointing_solution(
+                        m.mapcat_id, session=session
+                    )
                 maps.append(m)
                 self.map_ids.append(m.mapcat_id)
                 if self.track_processing:
@@ -579,26 +578,21 @@ def set_processing_start(
 
 def load_pointing_model(map_id: UUID7, session=None) -> PointingModel | None:
     """Load a pointing model from the DB for a given map, or None if not found."""
+    model, _ = load_pointing_solution(map_id, session=session)
+    return model
+
+
+def load_pointing_solution(
+    map_id: UUID7, session=None
+) -> tuple[PointingModel | None, PointingModelStats | None]:
+    """Load the model and its stored residual statistics from the same row."""
     if session is None:
         session = mapcat_settings.session()
     query = select(PointingResidualTable).where(PointingResidualTable.map_id == map_id)
-    result = session.execute(query).one_or_none()
-
-    if result is None:
-        return None
-    for row in result:
-        if row.residual_model.model_type == "constant":
-            return ConstantPointingModel(
-                ra_offset=row.residual_model.ra_offset,
-                dec_offset=row.residual_model.dec_offset,
-            )
-        elif row.residual_model.model_type == "polynomial":
-            return PolynomialPointingModel(
-                poly_order=row.residual_model.poly_order,
-                ra_model_coefficients=row.residual_model.ra_model_coefficients,
-                dec_model_coefficients=row.residual_model.dec_model_coefficients,
-            )
-    return None
+    row = session.execute(query).scalar_one_or_none()
+    if row is None:
+        return None, None
+    return row.residual_model, row.residual_stats
 
 
 def save_pointing_model(

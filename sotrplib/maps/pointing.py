@@ -18,6 +18,7 @@ from pixell import enmap
 from structlog.types import FilteringBoundLogger
 
 from sotrplib.flags import MapFlag
+from sotrplib.utils.utils import get_fwhm
 
 if TYPE_CHECKING:
     from sotrplib.maps.core import ProcessableMap
@@ -39,7 +40,11 @@ class MapPointingOffset(ABC):
     max_residual_rms_fwhm: float | None = None
 
     def residuals_flag(
-        self, stats: PointingModelStats, fwhm: u.Quantity
+        self,
+        stats: PointingModelStats,
+        fwhm: u.Quantity | None = None,
+        *,
+        input_map: "ProcessableMap | None" = None,
     ) -> MapFlag | None:
         """
         map.pointing_residuals_high if the rms of the residuals
@@ -51,6 +56,17 @@ class MapPointingOffset(ABC):
             or stats.stddev_dec_offset is None
         ):
             return None
+        if fwhm is None:
+            if input_map is None or input_map.frequency is None:
+                return None
+            try:
+                fwhm = get_fwhm(
+                    freq=input_map.frequency,
+                    arr=input_map.array,
+                    instrument=input_map.instrument,
+                )
+            except KeyError:
+                return None
         rms = np.hypot(stats.stddev_ra_offset, stats.stddev_dec_offset)
         if rms <= self.max_residual_rms_fwhm * fwhm:
             return None

@@ -228,6 +228,7 @@ def mock_session(db_result):
     """Mock DB session returning one db_result row."""
     session = MagicMock()
     session.execute.return_value.scalars.return_value.all.return_value = [db_result]
+    session.execute.return_value.scalar_one_or_none.return_value = None
     return session
 
 
