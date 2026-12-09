@@ -9,7 +9,7 @@ from structlog.types import FilteringBoundLogger
 
 from sotrplib.maps.core import ProcessableMap
 from sotrplib.maps.pointing import PointingModel
-from sotrplib.maps.utils import sample_map_noise
+from sotrplib.maps.utils import sample_map
 from sotrplib.maps.weights import PoorWeightsCriteria
 from sotrplib.source_catalog.core import SourceCatalog
 from sotrplib.sources.core import ForcedPhotometryProvider
@@ -71,8 +71,12 @@ class SimpleForcedPhotometry(ForcedPhotometryProvider):
             )
             position = (source.dec.to_value(u.rad), source.ra.to_value(u.rad))
             flux = input_map.flux.at(np.asarray(position)[:, None], mode=self.mode)[0]
-            noise = sample_map_noise(
-                input_map.flux, position, snr=input_map.snr, mode=self.mode
+            noise = sample_map(
+                input_map.flux,
+                position,
+                mode="spline_or_nn" if self.mode == "spline" else "nn",
+                divisor=input_map.snr,
+                positive=True,
             )
             out_source = MeasuredSource(
                 **source.model_dump(),

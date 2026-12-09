@@ -10,55 +10,47 @@ type Box = np.ndarray[
 ]  # shape (2,2): [[dec_min, ra_max],[dec_max, ra_min]] in radians
 
 
-def sample_map_cubic(
+def sample_map(
     skymap: enmap.ndmap,
     position: tuple[float, float],
     *,
+    mode: Literal["spline", "spline_or_nn", "nn"] = "spline",
     divisor: enmap.ndmap | None = None,
     positive: bool = False,
 ) -> float | None:
     """Sample a map or pixelwise ratio at (Dec, RA) in radians."""
-    pixel = skymap.sky2pix(position)
-    if not np.all(np.isfinite(pixel)):
-        return None
-    y, x = np.rint(pixel).astype(int)
-    # Pixell prefilters its full input for a cubic spline. Limit it to a
-    # small finite patch around the sample even when the map is large.
-    half = 8
-    if y < half or x < half:
-        return None
-    section = (slice(y - half, y + half + 1), slice(x - half, x + half + 1))
-    patch = skymap[section]
-    if patch.shape != (2 * half + 1, 2 * half + 1):
-        return None
-    if divisor is not None:
-        with np.errstate(divide="ignore", invalid="ignore"):
-            patch = patch / divisor[section]
-    if not np.all(np.isfinite(patch)) or (positive and np.any(patch <= 0)):
-        return None
-    return float(patch.at(np.asarray(position)[:, None], mode="spline", order=3)[0])
-
-
-def sample_map_noise(
-    skymap: enmap.ndmap,
-    position: tuple[float, float],
-    *,
-    snr: enmap.ndmap | None = None,
-    mode: Literal["spline", "nn"] = "spline",
-) -> float | None:
-    """Sample positive RMS, optionally forming it as flux / SNR on a local patch."""
-    if mode == "spline":
-        noise = sample_map_cubic(skymap, position, divisor=snr, positive=True)
-        if noise is not None and np.isfinite(noise) and noise > 0:
-            return noise
-
-    # Keep the nearest valid map value at edges or when a patch is masked.
     coords = np.asarray(position)[:, None]
-    noise = skymap.at(coords, mode="nn")[0]
-    if snr is not None:
-        with np.errstate(divide="ignore", invalid="ignore"):
-            noise = noise / snr.at(coords, mode="nn")[0]
-    return float(noise) if np.isfinite(noise) and noise > 0 else None
+    if not np.all(np.isfinite(coords)):
+        return None
+
+    methods = ("spline", "nn") if mode == "spline_or_nn" else (mode,)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for method in methods:
+            if method == "nn":
+                value = skymap.at(coords, mode="nn")[0]
+                if divisor is not None:
+                    value = value / divisor.at(coords, mode="nn")[0]
+            else:
+                pixel = skymap.sky2pix(position)
+                if not np.all(np.isfinite(pixel)):
+                    continue
+                y, x = np.rint(pixel).astype(int)
+                # Pixell prefilters the entire input to a cubic spline.
+                half = 8
+                ny, nx = skymap.shape[-2:]
+                if not (half <= y < ny - half and half <= x < nx - half):
+                    continue
+                section = (slice(y - half, y + half + 1), slice(x - half, x + half + 1))
+                patch = skymap[section]
+                if divisor is not None:
+                    patch = patch / divisor[section]
+                if not np.all(np.isfinite(patch)) or (positive and np.any(patch <= 0)):
+                    continue
+                value = patch.at(coords, mode="spline", order=3)[0]
+
+            if np.isfinite(value) and (not positive or value > 0):
+                return float(value)
+    return None
 
 
 def skycoord_box_to_enmap_box(sky_box: tuple[SkyCoord, SkyCoord]) -> Box:

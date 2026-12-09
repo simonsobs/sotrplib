@@ -11,7 +11,7 @@ from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 
 from sotrplib.maps.core import ProcessableMap
-from sotrplib.maps.utils import sample_map_cubic, sample_map_noise
+from sotrplib.maps.utils import sample_map
 from sotrplib.sources.sources import MeasuredSource
 from sotrplib.utils.utils import SIGMA_TO_FWHM, get_frequency
 
@@ -248,12 +248,12 @@ def convert_outstruct_to_measured_source_objects(
         ms.err_flux = struct["peakval"] / struct["peaksig"]
         if inmap is not None:
             position = (ms.dec.to_value(u.rad), ms.ra.to_value(u.rad))
-            flux = sample_map_cubic(inmap.flux, position)
+            flux = sample_map(inmap.flux, position)
             if flux is not None:
                 ms.flux = flux * inmap.flux_units
 
             if isinstance(maprms, ndmap):
-                noise = sample_map_noise(maprms, position)
+                noise = sample_map(maprms, position, mode="spline_or_nn", positive=True)
             else:
                 noise = maprms
             if noise is not None and np.isfinite(noise) and noise > 0:
