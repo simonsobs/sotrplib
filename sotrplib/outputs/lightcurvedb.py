@@ -336,8 +336,11 @@ class LightcurveDBOutput(SourceOutput):
                 if create_for_map is not None and key is not None:
                     failure = getattr(fm.extra, "photometry_failure", None)
                     if failure is not None:
-                        await backend.fluxes.record_map_exception(
-                            fm.source_id, key, status="failed", reason=failure
+                        self.log.warning(
+                            "lightcurvedb.output.skipping_failed_map_photometry",
+                            source_id=str(fm.source_id),
+                            **key.model_dump(mode="json"),
+                            reason=failure,
                         )
                     else:
                         await create_for_map(fm, cutout=cutout)

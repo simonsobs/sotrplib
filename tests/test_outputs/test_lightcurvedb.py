@@ -14,7 +14,7 @@ direct for asserting exactly what got written.
 import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import astropy.units as u
 import pandas as pd
@@ -143,19 +143,20 @@ def test_output_preserves_map_provenance(tmp_path, lightcurvedb_settings):
     assert extra["photometry_product"] == "forced"
 
 
-def test_output_records_map_fit_failure_without_writing_flux():
+def test_output_logs_map_fit_failure_without_writing_flux():
     if not hasattr(FluxMeasurement, "map_photometry_key"):
         pytest.skip("Installed lightcurvedb predates source–map outcome writes")
-    fluxes = SimpleNamespace(
-        create_for_map=AsyncMock(), record_map_exception=AsyncMock()
-    )
+    fluxes = SimpleNamespace(create_for_map=AsyncMock())
 
     @asynccontextmanager
     async def backend():
         yield SimpleNamespace(fluxes=fluxes)
 
+    logger = Mock()
     output = LightcurveDBOutput(
-        settings=SimpleNamespace(backend=backend()), create_instruments=False
+        settings=SimpleNamespace(backend=backend()),
+        create_instruments=False,
+        log=logger,
     )
     socat_id = uuid7.create()
     source_id = uuid7.create()
@@ -169,10 +170,13 @@ def test_output_records_map_fit_failure_without_writing_flux():
 
     assert asyncio.run(output._upload_sources([measurement], [cutout])) == 0
     fluxes.create_for_map.assert_not_awaited()
-    fluxes.record_map_exception.assert_awaited_once_with(
-        source_id,
-        measurement.map_photometry_key,
-        status="failed",
+    logger.warning.assert_called_once_with(
+        "lightcurvedb.output.skipping_failed_map_photometry",
+        source_id=str(source_id),
+        map_id=str(candidate.map_id),
+        map_kind="depth1_map",
+        mapcat_catalog="default",
+        photometry_product="forced",
         reason="Forced photometry returned no usable flux",
     )
 
