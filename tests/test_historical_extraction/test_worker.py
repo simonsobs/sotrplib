@@ -11,6 +11,7 @@ import pytest
 from astropy import units as u
 from astropy.coordinates import SkyCoord
 from lightcurvedb.config import Settings
+from lightcurvedb.models.flux import FluxMeasurement, MeasurementMetadata
 from lightcurvedb.models.historical_extraction import HistoricalExtractionRun
 from lightcurvedb.models.mapcat import DepthOneMap, SkyCoverage
 from lightcurvedb.models.source import Source
@@ -79,6 +80,21 @@ def test_historical_worker_reads_small_boxes_and_writes_canonical_source(
             update={"map_id": map_id, "map_name": str(map_id), **fields}
         )
 
+    detected_map = another(tube_slot="pa6", rho_path="must_not_be_read.fits")
+    detection = FluxMeasurement(
+        measurement_id=uuid4(),
+        source_id=source.source_id,
+        frequency=90,
+        module=detected_map.tube_slot,
+        time=start + timedelta(seconds=60),
+        ra=ra,
+        dec=2.0,
+        ra_uncertainty=None,
+        dec_uncertainty=None,
+        flux=0.08,
+        flux_err=0.001,
+        extra=MeasurementMetadata(map_id=str(detected_map.map_id)),
+    )
     no_coverage = another(kappa_path="no_coverage.fits")
     missing = another(kappa_path="missing.fits", mean_time_path=None)
     unfiltered = another(rho_path=None)
@@ -93,7 +109,15 @@ def test_historical_worker_reads_small_boxes_and_writes_canonical_source(
         )
         async with settings.backend as storage:
             await storage.sources.create(source)
-            for row in [measured, no_coverage, missing, unfiltered, wrong_tile, future]:
+            for row in [
+                detected_map,
+                measured,
+                no_coverage,
+                missing,
+                unfiltered,
+                wrong_tile,
+                future,
+            ]:
                 await storage.maps.create(row)
                 x = 3 if row is wrong_tile else (int((ra % 360) // 10))
                 await storage.maps.create(SkyCoverage(map_id=row.map_id, x=x, y=9))
@@ -123,7 +147,13 @@ def test_historical_worker_reads_small_boxes_and_writes_canonical_source(
                 sources=storage.sources,
                 maps=storage.maps,
                 fluxes=SimpleNamespace(
-                    create_for_map=AsyncMock(side_effect=create_for_map)
+                    create_for_map=AsyncMock(side_effect=create_for_map),
+                    get_all_for_source=AsyncMock(
+                        side_effect=lambda _: [
+                            detection,
+                            *(flux for flux, _ in saved.values()),
+                        ]
+                    ),
                 ),
                 historical_extractions=SimpleNamespace(
                     get_run=AsyncMock(side_effect=lambda _: current),
@@ -143,7 +173,8 @@ def test_historical_worker_reads_small_boxes_and_writes_canonical_source(
             directory = tmp_path / str(run.extraction_id)
             manifest = json.loads((directory / "manifest.json").read_text())
             assert set(manifest["map_ids"]) == {
-                str(row.map_id) for row in (measured, no_coverage, missing)
+                str(row.map_id)
+                for row in (detected_map, measured, no_coverage, missing)
             }
             assert manifest["maps_without_filtered_products"] == 1
             (report,) = directory.glob("outcomes-*.jsonl")
@@ -152,10 +183,18 @@ def test_historical_worker_reads_small_boxes_and_writes_canonical_source(
                 for row in map(json.loads, report.read_text().splitlines())
             }
             assert outcomes == {
+                str(detected_map.map_id): "already_measured",
                 str(measured.map_id): "measured",
                 str(no_coverage.map_id): "no_coverage",
                 str(missing.map_id): "error",
             }
+
+            detection_outcome = next(
+                row
+                for row in map(json.loads, report.read_text().splitlines())
+                if row["map_id"] == str(detected_map.map_id)
+            )
+            assert detection_outcome["measurement_id"] == str(detection.measurement_id)
 
             flux, cutout = saved[measured.map_id]
             assert flux.source_id == cutout.source_id == source.source_id
@@ -170,7 +209,7 @@ def test_historical_worker_reads_small_boxes_and_writes_canonical_source(
             )
             assert backend.fluxes.create_for_map.await_count == 1
 
-            # A retry reuses the manifest and atomic write key even if catalog coverage changed.
+            # A retry reuses the manifest and skips maps already written.
             enmap.write_map(str(tmp_path / "missing.fits"), enmap.ndmap(weight, wcs))
             added = another()
             await storage.maps.create(added)
@@ -186,6 +225,7 @@ def test_historical_worker_reads_small_boxes_and_writes_canonical_source(
             assert set(saved) == {measured.map_id, missing.map_id}
             assert saved[measured.map_id][0].measurement_id == flux.measurement_id
             assert saved[missing.map_id][0].time == start + timedelta(minutes=2)
+            assert backend.fluxes.create_for_map.await_count == 2
             assert len(list(directory.glob("outcomes-*.jsonl"))) == 2
 
     asyncio.run(check())
