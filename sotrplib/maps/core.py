@@ -12,21 +12,20 @@ import structlog
 from astropy.coordinates import SkyCoord
 from astropy.time import Time, TimeDelta
 from astropy.units import Unit
-from mapcat.pointing.base import PointingModelStats
+from lightcurvedb.models.pointing import PointingModel, PointingModelStats
 from pixell import enmap
 from pixell.enmap import ndmap
 from structlog.types import FilteringBoundLogger
 from uuid7 import UUID as UUID7
 
 from sotrplib.flags import MapFlag
-from sotrplib.maps.pointing import PointingModel
 from sotrplib.maps.utils import (
     enmap_box_to_skycoord,
     pixell_map_union,
     skycoord_box_to_enmap_box,
 )
 
-# Selects the TimeDomainProcessingTable column for the mapcat_id.
+# Identifies whether a processing status belongs to a depth-one map or a coadd.
 MapCatMapType = Literal["depth1_map", "coadd"]
 
 
@@ -108,8 +107,8 @@ class ProcessableMap(ABC):
     __mapcat_id: UUID7 | None = None
     "The map's mapcat-assigned identifier, if known."
 
-    _parent_database: Path | None = None
-    "Path to the parent database for this map, if any"
+    _parent_database: str | None = None
+    "Configured database name or local path for a map read from LightcurveDB."
 
     pointing_model: PointingModel | None = None
     pointing_model_stats: PointingModelStats | None = None

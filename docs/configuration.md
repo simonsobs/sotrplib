@@ -112,9 +112,10 @@ The `map_generator_type` field selects the generator. For example,
 
 `map_generator_type: "mapcat_database"` selects `MapCatDatabaseConfig`
 (`sotrplib/config/maps.py`). Its `to_generator()` method makes a
-`MapCatDatabaseReader`. This example reads one f090 map of array i6 from
-mapcat. With `rerun`, the reader also reads a map that the pipeline
-processed before.
+`MapCatDatabaseReader`. The reader queries the map records in the backend
+selected by `LIGHTCURVEDB_BACKEND_TYPE` and records processing status there.
+This example reads one f090 map of array i6. With `rerun`, the reader
+also reads a map that the pipeline processed before.
 
 The `map_type` field of the generator selects the type of map in mapcat:
 `intensity` (default), `rhokappa`, `flux` or `coadd_rhokappa` (see

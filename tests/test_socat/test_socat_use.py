@@ -3,7 +3,12 @@ Tests for the SOCat source catalog integration
 """
 
 import os
+from types import SimpleNamespace
+from uuid import uuid4
 
+import pytest
+from astropy import units as u
+from astropy.coordinates import ICRS, SkyCoord
 from astropy.time import Time, TimeDelta
 
 
@@ -72,6 +77,58 @@ def test_socat_source_generator(socat_pickle):
         peak_amplitude_minimum_factor=1.0,
     )
 
-    sources, _ = source_generator.generate()
+    sources, catalog = source_generator.generate()
 
     assert len(sources) == int(0.75 * 128)
+    assert len(catalog.sources) == len(sources)
+    for source in catalog.sources:
+        assert source.catalog_name == "socat"
+        assert source.crossmatches[0].catalog_idx == source.source_id
+
+
+@pytest.mark.parametrize("has_start", [False, True])
+def test_native_catalog_without_complete_map_times(tmp_path, monkeypatch, has_start):
+    from sotrplib.source_catalog.socat import SOCat
+
+    monkeypatch.setenv("socat_client_client_type", "db")
+    monkeypatch.setenv("LIGHTCURVEDB_BACKEND_TYPE", "sqlite")
+    monkeypatch.setenv("LIGHTCURVEDB_SQLITE_PATH", str(tmp_path / "observatory.sqlite"))
+    catalog = SOCat()
+    entries = [
+        # RA, flux (mJy), monitored. The first source is unnamed.
+        (2, 10, True),
+        (3, 1, True),
+        (4, None, True),
+        (5, 10, False),
+        (8, 10, True),
+        (20, 10, True),
+    ]
+    ids = []
+    for ra, flux, monitored in entries:
+        entry = catalog.catalog.create_source(
+            source_id=uuid4(),
+            position=ICRS(ra=ra * u.deg, dec=0 * u.deg),
+            name=None if ra == 2 else f"source {ra}",
+            flux=None if flux is None else flux * u.mJy,
+            flags={"monitored": monitored},
+        )
+        ids.append(entry.source_id)
+
+    observation = SimpleNamespace(
+        observation_start=Time("2025-01-01") if has_start else None,
+        observation_time=Time("2025-01-01") if has_start else None,
+        observation_end=None,
+        mapcat_id=None,
+        sky_box=(SkyCoord(0, -1, unit="deg"), SkyCoord(10, 1, unit="deg")),
+        map_resolution=1 * u.arcmin,
+        filter_sources=lambda coords: (coords.ra.deg < 6, None),
+    )
+    assert catalog.source_by_id(ids[0]).source_id == ids[0]
+    (match,) = catalog.crossmatch(2 * u.deg, 0 * u.deg, 0.1 * u.deg, "closest")
+    assert match.catalog_idx == ids[0]
+    in_map = catalog.get_sources_in_map(observation)
+    assert {s.crossmatches[0].catalog_idx for s in in_map} == set(ids[:4])
+    selected = catalog.forced_photometry_sources(
+        observation, flux_lower_limit=5 * u.mJy
+    )
+    assert [s.crossmatches[0].catalog_idx for s in selected] == ids[:1]

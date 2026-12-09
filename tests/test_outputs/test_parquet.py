@@ -41,9 +41,26 @@ def test_create_sources_deduplicates_crossmatches(output, candidate):
     sources = output.create_sources([candidate, candidate.model_copy()])
 
     assert len(sources) == 1
-    assert sources.iloc[0]["source_id"] == "TestSource"
+    assert sources.iloc[0]["source_id"] == candidate.crossmatches[0].catalog_idx
+    assert sources.iloc[0]["name"] == "TestSource"
     assert sources.iloc[0]["ra"] == pytest.approx(10.1)
     assert sources.iloc[0]["dec"] == pytest.approx(5.1)
+
+
+def test_output_preserves_mixed_catalog_ids(tmp_path, output, candidate):
+    registered = candidate.model_copy(deep=True)
+    registered.catalog_name = registered.crossmatches[0].catalog_name = "registered"
+    registered.source_id = registered.crossmatches[0].source_id = "ACT entry"
+    registered.crossmatches[0].catalog_idx = "ACT entry"
+    registered.measurement_id = uuid7.create()
+    output.output([candidate, registered], SifterResult([], [], []), "mixed")
+
+    for product in ("sources", "lightcurves", "cutouts"):
+        rows = pd.read_parquet(tmp_path / f"mixed_{product}.parquet")
+        assert rows["source_id"].tolist() == [
+            str(candidate.crossmatches[0].catalog_idx),
+            "ACT entry",
+        ]
 
 
 @pytest.mark.parametrize("with_optional_fields", [True, False])
@@ -112,7 +129,10 @@ def test_output_writes_parquet_files(tmp_path, output, candidate, populated):
             assert frame[column].dtype == "uint32"
         assert frame["flag_overrides"].eq(0).all()
     if populated:
-        assert sources.iloc[0]["source_id"] == candidate.source_id
+        source_id = candidate.crossmatches[0].catalog_idx.bytes
+        assert sources.iloc[0]["source_id"] == source_id
+        assert lightcurve["source_id"].tolist() == [source_id, source_id]
+        assert cutouts.iloc[0]["source_id"] == source_id
         assert lightcurve.iloc[0]["flux"] == pytest.approx(42.0)
         assert lightcurve.iloc[0]["extra"] is None
         assert list(lightcurve.iloc[1]["extra"]["flags"]) == ["forced.wide_fit"]
@@ -178,9 +198,9 @@ def test_flag_filter_applies_to_all_tables(tmp_path, candidate):
     lightcurve = pd.read_parquet(tmp_path / f"{map_id}_lightcurves.parquet")
     cutouts = pd.read_parquet(tmp_path / f"{map_id}_cutouts.parquet")
     assert len(lightcurve) == len(cutouts) == 1
-    assert lightcurve["source_id"].tolist() == [candidate.source_id]
-    assert cutouts["source_id"].tolist() == [candidate.source_id]
-    assert len(sources) == 1
+    source_id = candidate.crossmatches[0].catalog_idx.bytes
+    for frame in (sources, lightcurve, cutouts):
+        assert frame["source_id"].tolist() == [source_id]
 
 
 def test_fully_filtered_lightcurve_can_be_ingested(tmp_path, candidate):

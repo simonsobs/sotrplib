@@ -2,8 +2,7 @@ import numpy as np
 import pytest
 from astropy import units as u
 from astropy.coordinates import SkyCoord
-from mapcat.pointing.base import PointingModelStats
-from mapcat.pointing.poly import PolynomialPointingModel
+from lightcurvedb.models.pointing import PointingModelStats, PolynomialPointingModel
 
 from sotrplib.flags import Severity
 from sotrplib.maps.pointing import ConstantPointingOffset, PolynomialPointingOffset

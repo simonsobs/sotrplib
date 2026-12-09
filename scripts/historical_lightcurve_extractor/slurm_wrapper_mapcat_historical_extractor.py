@@ -178,7 +178,8 @@ export socat_client_client_type=db
 export socat_model_database_name={socat_db_path}
 
 export MAPCAT_DEPTH_ONE_PARENT=/scratch/gpfs/SIMONSOBS/users/amfoster/so/lat_early_maps/
-export MAPCAT_DATABASE_NAME=/scratch/gpfs/SIMONSOBS/users/amfoster/so/lat_early_maps/out_deep56/mapcat.sqlite
+export LIGHTCURVEDB_BACKEND_TYPE=sqlite
+export LIGHTCURVEDB_SQLITE_PATH=/scratch/gpfs/SIMONSOBS/users/amfoster/so/lat_early_maps/out_deep56/transients.sqlite
 
 
 """
