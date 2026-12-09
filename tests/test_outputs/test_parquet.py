@@ -4,6 +4,7 @@ Tests the parquet output backend.
 
 import asyncio
 from io import BytesIO
+from uuid import UUID
 
 import pandas as pd
 import pytest
@@ -25,6 +26,14 @@ from sotrplib.sifter.core import SifterResult
 from .helpers import make_candidate
 
 UTC = TimezoneInfo(tzname="utc")
+
+
+def parquet_source_ids(frame):
+    # Depending on the Pandas/PyArrow versions, UUIDs round-trip as UUIDs or bytes.
+    return [
+        UUID(bytes=value) if isinstance(value, bytes) else value
+        for value in frame["source_id"]
+    ]
 
 
 @pytest.fixture
@@ -129,10 +138,10 @@ def test_output_writes_parquet_files(tmp_path, output, candidate, populated):
             assert frame[column].dtype == "uint32"
         assert frame["flag_overrides"].eq(0).all()
     if populated:
-        source_id = candidate.crossmatches[0].catalog_idx.bytes
-        assert sources.iloc[0]["source_id"] == source_id
-        assert lightcurve["source_id"].tolist() == [source_id, source_id]
-        assert cutouts.iloc[0]["source_id"] == source_id
+        source_id = candidate.crossmatches[0].catalog_idx
+        assert parquet_source_ids(sources) == [source_id]
+        assert parquet_source_ids(lightcurve) == [source_id, source_id]
+        assert parquet_source_ids(cutouts) == [source_id]
         assert lightcurve.iloc[0]["flux"] == pytest.approx(42.0)
         assert lightcurve.iloc[0]["extra"] is None
         assert list(lightcurve.iloc[1]["extra"]["flags"]) == ["forced.wide_fit"]
@@ -198,9 +207,9 @@ def test_flag_filter_applies_to_all_tables(tmp_path, candidate):
     lightcurve = pd.read_parquet(tmp_path / f"{map_id}_lightcurves.parquet")
     cutouts = pd.read_parquet(tmp_path / f"{map_id}_cutouts.parquet")
     assert len(lightcurve) == len(cutouts) == 1
-    source_id = candidate.crossmatches[0].catalog_idx.bytes
+    source_id = candidate.crossmatches[0].catalog_idx
     for frame in (sources, lightcurve, cutouts):
-        assert frame["source_id"].tolist() == [source_id]
+        assert parquet_source_ids(frame) == [source_id]
 
 
 def test_fully_filtered_lightcurve_can_be_ingested(tmp_path, candidate):
