@@ -18,7 +18,7 @@ from tqdm import tqdm
 
 from sotrplib.flags import ForcedPhotometryFlag
 from sotrplib.maps.core import ProcessableMap
-from sotrplib.maps.utils import sample_map_cubic
+from sotrplib.maps.utils import sample_map
 from sotrplib.maps.weights import (
     PoorWeightsCriteria,
     get_weight_thresholds,
@@ -468,7 +468,7 @@ def _map_flux_at_fit(
     """
     if fit.failed:
         return None
-    flux = sample_map_cubic(input_map.flux, _fitted_position(source, fit))
+    flux = sample_map(input_map.flux, _fitted_position(source, fit))
     return (
         AstroPydanticQuantity(flux, input_map.flux_units) if flux is not None else None
     )
@@ -487,16 +487,18 @@ def _map_noise_at_fit(
     """
     if fit.failed:
         return None
-    dec, ra = _fitted_position(source, fit)
-    ## noise = flux / SNR, as ProcessableMap.noise, but at one pixel only
-    pos = np.array([[dec], [ra]])
-    with np.errstate(divide="ignore", invalid="ignore"):
-        noise = (
-            input_map.flux.at(pos, mode="nn")[0] / input_map.snr.at(pos, mode="nn")[0]
-        )
-    if not np.isfinite(noise) or noise <= 0:
-        return None
-    return AstroPydanticQuantity(float(noise), input_map.flux_units)
+    noise = sample_map(
+        input_map.flux,
+        _fitted_position(source, fit),
+        mode="spline_or_nn",
+        divisor=input_map.snr,
+        positive=True,
+    )
+    return (
+        AstroPydanticQuantity(noise, input_map.flux_units)
+        if noise is not None
+        else None
+    )
 
 
 def gaussian_fit(
