@@ -198,10 +198,11 @@ identity.
 Each run records its target, cutoff, and selected MapCat IDs in `manifest.json`.
 The worker uses the target's coverage tile, reads local rho/kappa cutouts, and
 uploads successful forced measurements and their cutouts together. Each attempt
-writes an `outcomes-*.jsonl` report with measured, no-coverage, failed-fit, and
-error outcomes. File or database errors leave the run failed for retry. Retry a
-failed ID with `--retry`, the same run root, and the same settings. LightcurveDB
-reuses measurements already written for that source, map, and photometry product.
+writes an `outcomes-*.jsonl` report. A map with an existing flux measurement
+for the source is recorded as `already_measured` and its FITS files are skipped.
+Other maps from the same observation remain eligible. File or database errors
+leave the run failed for retry. Retry a failed ID with `--retry`, the same run
+root, and the same settings.
 
 ### Run with prefect
 

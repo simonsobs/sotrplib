@@ -214,6 +214,28 @@ async def process_map(
     return {"outcome": "measured", "measurement_id": str(measurement_id)}
 
 
+async def existing_map_measurements(
+    backend: Backend, source_id: UUID, mapcat_catalog: str
+) -> dict[UUID, UUID]:
+    """Look up usable flux by map, including confirmed blind detections."""
+    existing = {}
+    for measurement in await backend.fluxes.get_all_for_source(source_id):
+        if measurement.extra is None or not np.isfinite(measurement.flux):
+            continue
+        # Reviewed detections may carry only the map ID in their metadata.
+        extra = measurement.extra.model_dump()
+        if extra.get("map_type") not in (None, "depth1_map") or extra.get(
+            "mapcat_catalog"
+        ) not in (None, mapcat_catalog):
+            continue
+        try:
+            map_id = UUID(str(extra.get("map_id")))
+        except ValueError:
+            continue
+        existing[map_id] = measurement.measurement_id
+    return existing
+
+
 async def extract_run(
     backend: Backend,
     output: LightcurveDBOutput,
@@ -241,16 +263,31 @@ async def extract_run(
             thumbnail_half_width=config.thumbnail_half_width_arcmin * u.arcmin
         ).to_forced_photometry(log=run_log)
 
+        existing = await existing_map_measurements(
+            backend, run.source_id, config.mapcat_catalog
+        )
         attempt = run.updated_at.strftime("%Y%m%dT%H%M%S%f")
         with (run_dir / f"outcomes-{attempt}.jsonl").open("x", buffering=1) as report:
             for map_id in manifest.map_ids:
                 try:
-                    row = maps.get(map_id)
-                    if row is None:
-                        (row,) = await backend.maps.find(DepthOneMap, map_id=map_id)
-                    result = await process_map(
-                        backend, output, row, run.source_id, position, reader, fitter
-                    )
+                    if map_id in existing:
+                        result = {
+                            "outcome": "already_measured",
+                            "measurement_id": str(existing[map_id]),
+                        }
+                    else:
+                        row = maps.get(map_id)
+                        if row is None:
+                            (row,) = await backend.maps.find(DepthOneMap, map_id=map_id)
+                        result = await process_map(
+                            backend,
+                            output,
+                            row,
+                            run.source_id,
+                            position,
+                            reader,
+                            fitter,
+                        )
                 except Exception as exc:
                     result = {
                         "outcome": "error",
