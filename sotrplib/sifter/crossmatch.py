@@ -313,7 +313,7 @@ def sift(
         else:
             source_measurement.crossmatches = []
 
-        if isin_mq_cat[source]:
+        if crossmatch_with_million_quasar and isin_mq_cat[source]:
             source_measurement.crossmatches.append(
                 CrossMatch(
                     mq_catalog_match[source].source_id, mq_catalog_match[source].pvalue

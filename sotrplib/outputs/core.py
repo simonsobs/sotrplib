@@ -6,8 +6,10 @@ import json
 import pickle
 from abc import ABC, abstractmethod
 from pathlib import Path
+from typing import Literal
 
 import matplotlib.pyplot as plt
+import numpy as np
 from astropy import units as u
 from astropy.time import Time
 from pixell import enmap
@@ -64,6 +66,7 @@ class SourceOutput(ABC):
 
 class MapOutput(ABC):
     field_ids: list[str]
+    stage: Literal["filtered", "processed"] = "processed"
 
     @abstractmethod
     def output(self, input_map: ProcessableMap):
@@ -251,8 +254,7 @@ class CutoutImageOutput(SourceOutput):
 
 class MapOutputSerializer(MapOutput):
     """
-    Output the map after postprocessing. This is for outputs that want to
-    do something with the map itself, e.g. save it to disk.
+    Write map products to FITS at the configured pipeline stage.
     """
 
     directory: Path
@@ -263,10 +265,13 @@ class MapOutputSerializer(MapOutput):
         directory: Path,
         field_ids: list[str],
         log: FilteringBoundLogger | None = None,
+        *,
+        stage: Literal["filtered", "processed"] = "processed",
     ):
         self.directory = directory
         self.field_ids = field_ids
         self.log = log or get_logger()
+        self.stage = stage
 
     def output(self, input_map: ProcessableMap) -> dict[str, Path]:
         log = self.log
@@ -288,7 +293,16 @@ class MapOutputSerializer(MapOutput):
                 extra = {}
                 if (unit := _field_unit(input_map, field_id)) is not None:
                     extra["BUNIT"] = unit.to_string("fits")
-                enmap.write_map(str(filename), map_to_save, extra=extra)
+                if self.stage == "filtered" and field_id in ("rho", "kappa"):
+                    if input_map.mask is not None:
+                        map_to_save = enmap.samewcs(
+                            np.where(input_map.mask > 0, map_to_save, 0), map_to_save
+                        )
+                    temporary = filename.with_suffix(".tmp.fits")
+                    enmap.write_map(str(temporary), map_to_save, extra=extra)
+                    temporary.replace(filename)
+                else:
+                    enmap.write_map(str(filename), map_to_save, extra=extra)
                 written[field_id] = filename
                 log.info(
                     "MapOutputSerializer.saved_map",

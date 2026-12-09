@@ -227,6 +227,9 @@ class BaseRunner:
             input_map = self.profilable_task(self.build_map)(input_map)
 
             if input_map is not None:
+                for output in self.map_outputs:
+                    if output.stage == "filtered":
+                        self.profilable_task(output.output)(input_map=input_map)
                 self.profilable_task(input_map.finalize)()
             else:
                 return None
@@ -305,7 +308,8 @@ class BaseRunner:
             )
 
             for output in self.map_outputs:
-                self.profilable_task(output.output)(input_map=input_map)
+                if output.stage == "processed":
+                    self.profilable_task(output.output)(input_map=input_map)
 
             ## Only BAD map flags go on the measurements; MapResult has all of them.
             bad_map_flags = [f for f in input_map.flags if f.severity == Severity.BAD]
