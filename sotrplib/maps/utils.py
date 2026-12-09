@@ -11,9 +11,13 @@ type Box = np.ndarray[
 
 
 def sample_map_cubic(
-    skymap: enmap.ndmap, position: tuple[float, float]
+    skymap: enmap.ndmap,
+    position: tuple[float, float],
+    *,
+    divisor: enmap.ndmap | None = None,
+    positive: bool = False,
 ) -> float | None:
-    """Sample at (Dec, RA) in radians with a local cubic spline."""
+    """Sample a map or pixelwise ratio at (Dec, RA) in radians."""
     pixel = skymap.sky2pix(position)
     if not np.all(np.isfinite(pixel)):
         return None
@@ -23,10 +27,38 @@ def sample_map_cubic(
     half = 8
     if y < half or x < half:
         return None
-    patch = skymap[y - half : y + half + 1, x - half : x + half + 1]
-    if patch.shape != (2 * half + 1, 2 * half + 1) or not np.all(np.isfinite(patch)):
+    section = (slice(y - half, y + half + 1), slice(x - half, x + half + 1))
+    patch = skymap[section]
+    if patch.shape != (2 * half + 1, 2 * half + 1):
+        return None
+    if divisor is not None:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            patch = patch / divisor[section]
+    if not np.all(np.isfinite(patch)) or (positive and np.any(patch <= 0)):
         return None
     return float(patch.at(np.asarray(position)[:, None], mode="spline", order=3)[0])
+
+
+def sample_map_noise(
+    skymap: enmap.ndmap,
+    position: tuple[float, float],
+    *,
+    snr: enmap.ndmap | None = None,
+    mode: Literal["spline", "nn"] = "spline",
+) -> float | None:
+    """Sample positive RMS, optionally forming it as flux / SNR on a local patch."""
+    if mode == "spline":
+        noise = sample_map_cubic(skymap, position, divisor=snr, positive=True)
+        if noise is not None and np.isfinite(noise) and noise > 0:
+            return noise
+
+    # Keep the nearest valid map value at edges or when a patch is masked.
+    coords = np.asarray(position)[:, None]
+    noise = skymap.at(coords, mode="nn")[0]
+    if snr is not None:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            noise = noise / snr.at(coords, mode="nn")[0]
+    return float(noise) if np.isfinite(noise) and noise > 0 else None
 
 
 def skycoord_box_to_enmap_box(sky_box: tuple[SkyCoord, SkyCoord]) -> Box:

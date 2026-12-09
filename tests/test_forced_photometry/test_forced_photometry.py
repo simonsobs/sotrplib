@@ -371,21 +371,28 @@ def test_lmfit_wide_fit_flag(fwhm_major, flagged):
     assert not result.fit_failed
 
 
-def test_lmfit_error_is_map_noise(map_with_single_source):
-    input_map, sources = map_with_single_source
-    forced_photometry = TwoDGaussianFitter(mode="lmfit")
-    catalog = RegisteredSourceCatalog(sources=[])
-    catalog.add_sources(sources=sources)
-    catalog.valid_fluxes = [s.source_id for s in sources]
-    results = forced_photometry.force(input_map=input_map, catalogs=[catalog])
-
-    ## the flux error is the map noise (flux / SNR) at the source position,
-    ## not the lmfit error
-    pos = np.array([[results[0].dec.to_value(u.rad)], [results[0].ra.to_value(u.rad)]])
-    noise = input_map.flux.at(pos, mode="nn")[0] / input_map.snr.at(pos, mode="nn")[0]
-    assert results[0].err_flux.to_value(input_map.flux_units) == pytest.approx(noise)
-    assert results[0].snr == pytest.approx(
-        (results[0].flux / results[0].err_flux).to_value(u.dimensionless_unscaled)
+@pytest.mark.parametrize("mode", ["lmfit", "spline", "nn"])
+def test_forced_flux_error_is_noise_at_measurement_position(mode):
+    input_map, source, _ = _map_with_gaussian(0 * u.deg, 2.2, 2.2, 0.0)
+    x = np.arange(input_map.flux.shape[-1])
+    noise = enmap.samewcs(
+        np.broadcast_to(0.01 * (1 + 0.3 * np.sin(x * 0.3)), input_map.flux.shape),
+        input_map.flux,
+    )
+    input_map.snr[...] = input_map.flux / noise
+    fitter = TwoDGaussianFitter() if mode == "lmfit" else SimpleForcedPhotometry(mode)
+    (result,) = fitter.force(input_map, [_catalog([source])])
+    dec, ra = result.dec.to_value(u.rad), result.ra.to_value(u.rad)
+    if mode == "lmfit":
+        dec -= result.offset_dec.to_value(u.rad)
+        ra -= result.offset_ra.to_value(u.rad) / np.cos(dec)
+    interp = "nn" if mode == "nn" else "spline"
+    expected = noise.at(np.array([[dec], [ra]]), mode=interp)[0]
+    assert result.err_flux.to_value(input_map.flux_units) == pytest.approx(
+        expected, rel=1e-3
+    )
+    assert result.snr == pytest.approx(
+        (result.flux / result.err_flux).to_value(u.dimensionless_unscaled)
     )
 
 

@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 import uuid7
 from astropy import units as u
+from pixell import enmap
 
 from sotrplib.source_catalog.core import RegisteredSourceCatalog
 from sotrplib.sources.blind import BlindSearchParameters, SigmaClipBlindSearch
@@ -89,7 +90,11 @@ def test_blind_search_samples_flux_at_subpixel_centroid(map_with_single_source):
     yy, xx = np.ogrid[:ny, :nx]
     distance_squared = (yy - (ny // 2 + 0.37)) ** 2 + (xx - (nx // 2 + 0.41)) ** 2
     input_map.flux[...] = 0.005 + np.exp(-distance_squared / (2 * 1.25**2))
-    input_map.snr[...] = input_map.flux / 0.01
+    noise = enmap.samewcs(
+        np.broadcast_to(0.01 * (1 + 0.3 * np.sin((xx - nx // 2) * 0.3)), (ny, nx)),
+        input_map.flux,
+    )
+    input_map.snr[...] = input_map.flux / noise
 
     found, _ = SigmaClipBlindSearch(thumbnail_half_width=3 * u.arcmin).search(input_map)
 
@@ -102,4 +107,9 @@ def test_blind_search_samples_flux_at_subpixel_centroid(map_with_single_source):
     assert detection.flux.to_value(input_map.flux_units) == pytest.approx(
         sampled, rel=1e-3
     )
+    expected_noise = noise.at(position, mode="spline", order=3)[0]
+    assert detection.err_flux.to_value(input_map.flux_units) == pytest.approx(
+        expected_noise, rel=1e-3
+    )
+    assert detection.snr == pytest.approx(sampled / expected_noise, rel=1e-3)
     assert detection.thumbnail is not None
