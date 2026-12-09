@@ -11,6 +11,7 @@ from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 
 from sotrplib.maps.core import ProcessableMap
+from sotrplib.maps.utils import sample_map_cubic
 from sotrplib.sources.sources import MeasuredSource
 from sotrplib.utils.utils import SIGMA_TO_FWHM, get_frequency
 
@@ -236,6 +237,14 @@ def convert_outstruct_to_measured_source_objects(
         ms.flux = struct["peakval"]
         ms.err_flux = struct["peakval"] / struct["peaksig"]
         ms.snr = struct["peaksig"]
+        if inmap is not None:
+            # Use the reported Photutils centroid. Keep the pixel-based
+            # detection significance and fall back to the peak near map edges.
+            flux = sample_map_cubic(
+                inmap.flux, (ms.dec.to_value(u.rad), ms.ra.to_value(u.rad))
+            )
+            if flux is not None:
+                ms.flux = flux * inmap.flux_units
 
         sigma_maj = struct["semimajor_sigma"]
         sigma_min = struct["semiminor_sigma"]
@@ -380,7 +389,7 @@ def find_using_photutils(
     ## ignore nan or inf significance
     tbl = tbl[np.isfinite(tbl["sigvals"])]
     tbl.sort("sigvals", reverse=True)
-    
+
     # populate output dictionary
     groups["n_detected"] = len(tbl)
     for k in groups:

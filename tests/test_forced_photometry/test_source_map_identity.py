@@ -2,6 +2,8 @@
 Each measured source records the map that gave it (map_id, map_name).
 """
 
+import numpy as np
+import pytest
 import uuid7
 from astropy import units as u
 
@@ -79,3 +81,25 @@ def test_blind_search_sets_map(map_with_single_source):
     assert found
     assert all(s.map_id == map_id for s in found)
     assert all(s.map_name == input_map.map_name for s in found)
+
+
+def test_blind_search_samples_flux_at_subpixel_centroid(map_with_single_source):
+    input_map, _ = map_with_single_source
+    ny, nx = input_map.flux.shape
+    yy, xx = np.ogrid[:ny, :nx]
+    distance_squared = (yy - (ny // 2 + 0.37)) ** 2 + (xx - (nx // 2 + 0.41)) ** 2
+    input_map.flux[...] = 0.005 + np.exp(-distance_squared / (2 * 1.25**2))
+    input_map.snr[...] = input_map.flux / 0.01
+
+    found, _ = SigmaClipBlindSearch(thumbnail_half_width=3 * u.arcmin).search(input_map)
+
+    (detection,) = found
+    position = np.array(
+        [[detection.dec.to_value(u.rad)], [detection.ra.to_value(u.rad)]]
+    )
+    sampled = input_map.flux.at(position, mode="spline", order=3)[0]
+    assert sampled > input_map.flux.max() * 1.03
+    assert detection.flux.to_value(input_map.flux_units) == pytest.approx(
+        sampled, rel=1e-3
+    )
+    assert detection.thumbnail is not None
