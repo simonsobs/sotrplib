@@ -11,6 +11,7 @@ from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 
 from sotrplib.maps.core import ProcessableMap
+from sotrplib.maps.utils import sample_map
 from sotrplib.sources.sources import MeasuredSource
 from sotrplib.utils.utils import SIGMA_TO_FWHM, get_frequency
 
@@ -144,11 +145,17 @@ def extract_sources(
 
     # Get rms in map if not supplied
     if maprms is None:
-        maprms = np.asarray(inmap.flux / inmap.snr)
-        maprms *= pixel_mask
+        with np.errstate(divide="ignore", invalid="ignore"):
+            maprms = inmap.flux / inmap.snr
+            maprms *= pixel_mask
         log.bind(map_rms="flux/snr map")
     else:
         log.bind(map_rms=maprms)
+
+    if np.ndim(maprms) == 0:
+        maprms = float(maprms)
+    else:
+        maprms = ndmap(maprms, inmap.flux.wcs)
 
     # Find peaks
     peaks = find_using_photutils(
@@ -211,7 +218,9 @@ def extract_sources(
     # Post-processing
     output_struct = get_source_sky_positions(output_struct, inmap.flux)
     output_struct = get_source_observation_time(output_struct, inmap)
-    output_data = convert_outstruct_to_measured_source_objects(output_struct, inmap)
+    output_data = convert_outstruct_to_measured_source_objects(
+        output_struct, inmap, maprms=maprms
+    )
     log.info("extract_sources.output_dict_finalized")
 
     return output_data
@@ -220,6 +229,8 @@ def extract_sources(
 def convert_outstruct_to_measured_source_objects(
     output_struct: dict,
     inmap: ProcessableMap | None = None,
+    *,
+    maprms: ndmap | float | None = None,
 ) -> list[MeasuredSource]:
     """
     Convert the output dictionary from extract_sources to MeasuredSource objects.
@@ -235,7 +246,19 @@ def convert_outstruct_to_measured_source_objects(
             ms.set_map(inmap)
         ms.flux = struct["peakval"]
         ms.err_flux = struct["peakval"] / struct["peaksig"]
-        ms.snr = struct["peaksig"]
+        if inmap is not None:
+            position = (ms.dec.to_value(u.rad), ms.ra.to_value(u.rad))
+            flux = sample_map(inmap.flux, position)
+            if flux is not None:
+                ms.flux = flux * inmap.flux_units
+
+            if isinstance(maprms, ndmap):
+                noise = sample_map(maprms, position, mode="spline_or_nn", positive=True)
+            else:
+                noise = maprms
+            if noise is not None and np.isfinite(noise) and noise > 0:
+                ms.err_flux = noise * inmap.flux_units
+        ms.snr = (ms.flux / ms.err_flux).to_value(u.dimensionless_unscaled)
 
         sigma_maj = struct["semimajor_sigma"]
         sigma_min = struct["semiminor_sigma"]
@@ -357,7 +380,7 @@ def find_using_photutils(
     cat = pseg.SourceCatalog(
         Tmap,
         img,
-        error=signoise,
+        error=np.broadcast_to(signoise, Tmap.shape),
         apermask_method="correct",
         kron_params=(2.5, 1.0),
     )
@@ -376,11 +399,12 @@ def find_using_photutils(
     # only compute indices for valid entries
     tbl = tbl[mask]
     ix, iy = [np.floor(tbl[k] + 0.5).astype(int) for k in ("xcen", "ycen")]
-    tbl["sigvals"] = Tmap[iy, ix] / signoise[iy, ix]
+    pixel_noise = signoise if np.ndim(signoise) == 0 else signoise[iy, ix]
+    tbl["sigvals"] = Tmap[iy, ix] / pixel_noise
     ## ignore nan or inf significance
     tbl = tbl[np.isfinite(tbl["sigvals"])]
     tbl.sort("sigvals", reverse=True)
-    
+
     # populate output dictionary
     groups["n_detected"] = len(tbl)
     for k in groups:
