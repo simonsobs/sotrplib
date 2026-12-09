@@ -179,6 +179,30 @@ lightcurvedb), use `CrossMatch.catalog_idx`. Do not use
 - `source_id` can be a name (for example, "Ceres" for a solar-system
   object). It is not always unique.
 
+### Historical forced photometry
+
+Run the historical extractor after a confirmed source has a queued extraction in
+LightcurveDB. Configure the migrated PostgreSQL or TimescaleDB instance with the
+`LIGHTCURVEDB_*` settings and mount the filtered depth-1 FITS products under
+`MAPCAT_DEPTH_ONE_PARENT`. Use a shared, persistent run directory.
+
+```sh
+sotrp-historical-extract --run-root /path/to/runs --extraction-id <run-uuid>
+```
+
+Omit the ID to claim one queued run, or add `--poll-seconds 30` to keep checking
+for queued runs from a service such as Spin. Match `--mapcat-catalog` and
+`--photometry-product` to live processing when both should share measurement
+identity.
+
+Each run records its target, cutoff, and selected MapCat IDs in `manifest.json`.
+The worker uses the target's coverage tile, reads local rho/kappa cutouts, and
+uploads successful forced measurements and their cutouts together. Each attempt
+writes an `outcomes-*.jsonl` report with measured, no-coverage, failed-fit, and
+error outcomes. File or database errors leave the run failed for retry. Retry a
+failed ID with `--retry`, the same run root, and the same settings. LightcurveDB
+reuses measurements already written for that source, map, and photometry product.
+
 ### Run with prefect
 
 [prefect](https://docs.prefect.io/v3/get-started) is a workflow orchestrator.

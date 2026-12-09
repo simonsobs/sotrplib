@@ -186,12 +186,6 @@ class TwoDGaussianFitter(ForcedPhotometryProvider):
         catalogs: list[SourceCatalog],
         pointing_model: PointingModel | None = None,
     ) -> list[MeasuredSource]:
-        fwhm = get_fwhm(
-            freq=input_map.frequency,
-            arr=input_map.array,
-            instrument=input_map.instrument,
-        )
-
         source_list = list(
             itertools.chain(
                 *[
@@ -202,6 +196,23 @@ class TwoDGaussianFitter(ForcedPhotometryProvider):
                 ]
             )
         )
+        return self.fit_sources(input_map, source_list, pointing_model)
+
+    def fit_sources(
+        self,
+        input_map: ProcessableMap,
+        source_list: list[RegisteredSource],
+        pointing_model: PointingModel | None = None,
+        *,
+        show_progress: bool = True,
+    ) -> list[MeasuredSource]:
+        """Measure targets whose positions have already been selected."""
+        fwhm = get_fwhm(
+            freq=input_map.frequency,
+            arr=input_map.array,
+            instrument=input_map.instrument,
+        )
+
         self.log.info(
             "TwoDGaussianFitter.force",
             mode=self.mode,
@@ -264,6 +275,7 @@ class TwoDGaussianFitter(ForcedPhotometryProvider):
             goodness_of_fit_threshold=self.goodness_of_fit_threshold,
             poor_weights=self.poor_weights,
             wide_fit_fwhm_ratio=self.wide_fit_fwhm_ratio,
+            show_progress=show_progress,
             log=self.log,
         )
 
