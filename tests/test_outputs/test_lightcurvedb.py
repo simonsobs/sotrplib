@@ -121,7 +121,7 @@ def test_output_preserves_map_provenance(tmp_path, lightcurvedb_settings):
     lc_source_id = _register_socat_source(lightcurvedb_settings, socat_id)
     candidate = make_candidate(socat_id, flux_mjy=42.0, with_thumbnail=False)
     candidate.map_id = uuid7.create()
-    candidate.map_kind = "coadd"
+    candidate.map_type = "coadd"
     output = LightcurveDBOutput(
         settings=lightcurvedb_settings,
         mapcat_catalog="lat-depth1",
@@ -138,7 +138,7 @@ def test_output_preserves_map_provenance(tmp_path, lightcurvedb_settings):
         "extra"
     ]
     assert extra["map_id"] == str(candidate.map_id)
-    assert extra["map_kind"] == "coadd"
+    assert extra["map_type"] == "coadd"
     assert extra["mapcat_catalog"] == "lat-depth1"
     assert extra["photometry_product"] == "forced"
 
@@ -162,7 +162,7 @@ def test_output_logs_map_fit_failure_without_writing_flux():
     source_id = uuid7.create()
     candidate = make_candidate(socat_id, flux_mjy=42.0, with_thumbnail=False)
     candidate.map_id = uuid7.create()
-    candidate.map_kind = "depth1_map"
+    candidate.map_type = "depth1_map"
     candidate.flux = None
     measurement, cutout = output._convert_internal_to_lightcurvedb_source(
         candidate, {socat_id: source_id}
@@ -174,7 +174,7 @@ def test_output_logs_map_fit_failure_without_writing_flux():
         "lightcurvedb.output.skipping_failed_map_photometry",
         source_id=str(source_id),
         map_id=str(candidate.map_id),
-        map_kind="depth1_map",
+        map_type="depth1_map",
         mapcat_catalog="default",
         photometry_product="forced",
         reason="Forced photometry returned no usable flux",

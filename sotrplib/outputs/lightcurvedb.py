@@ -184,10 +184,10 @@ class LightcurveDBOutput(SourceOutput):
         map_id = input_measurement.map_id or mapcat_id
         if map_id is not None:
             metadata["map_id"] = str(map_id)
-            map_kind = getattr(input_measurement, "map_kind", None)
-            if map_kind is not None:
+            map_type = input_measurement.map_type
+            if map_type is not None:
                 metadata.update(
-                    map_kind=map_kind,
+                    map_type=map_type,
                     mapcat_catalog=self.mapcat_catalog,
                     photometry_product=self.photometry_product,
                 )

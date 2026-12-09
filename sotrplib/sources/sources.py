@@ -150,7 +150,7 @@ class MeasuredSource(RegisteredSource):
     map_id: UUID7 | None = None
     "mapcat identifier of the map that gave this measurement (the map_id of "
     "a depth-1 map or the coadd_id of a coadd). None if the map is not in mapcat."
-    map_kind: MapCatMapType | None = None
+    map_type: MapCatMapType | None = None
     map_name: str | None = None
     "Label of the map that gave this measurement (ProcessableMap.map_name)."
 
@@ -194,7 +194,7 @@ class MeasuredSource(RegisteredSource):
         Returns the source.
         """
         self.map_id = input_map.mapcat_id
-        self.map_kind = input_map.map_type
+        self.map_type = input_map.map_type
         try:
             self.map_name = input_map.map_name
         except (AttributeError, TypeError):
