@@ -17,7 +17,7 @@ from pydantic import (
 from structlog.types import FilteringBoundLogger
 
 from sotrplib.flags import AnyFlag, Flag, ForcedPhotometryFlag, has_flag, is_bad
-from sotrplib.maps.core import ProcessableMap
+from sotrplib.maps.core import MapCatMapType, ProcessableMap
 
 
 class BaseSource(BaseModel):
@@ -150,6 +150,7 @@ class MeasuredSource(RegisteredSource):
     map_id: UUID7 | None = None
     "mapcat identifier of the map that gave this measurement (the map_id of "
     "a depth-1 map or the coadd_id of a coadd). None if the map is not in mapcat."
+    map_kind: MapCatMapType | None = None
     map_name: str | None = None
     "Label of the map that gave this measurement (ProcessableMap.map_name)."
 
@@ -193,6 +194,7 @@ class MeasuredSource(RegisteredSource):
         Returns the source.
         """
         self.map_id = input_map.mapcat_id
+        self.map_kind = input_map.map_type
         try:
             self.map_name = input_map.map_name
         except (AttributeError, TypeError):
