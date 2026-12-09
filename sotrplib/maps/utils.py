@@ -10,6 +10,25 @@ type Box = np.ndarray[
 ]  # shape (2,2): [[dec_min, ra_max],[dec_max, ra_min]] in radians
 
 
+def sample_map_cubic(
+    skymap: enmap.ndmap, position: tuple[float, float]
+) -> float | None:
+    """Sample at (Dec, RA) in radians with a local cubic spline."""
+    pixel = skymap.sky2pix(position)
+    if not np.all(np.isfinite(pixel)):
+        return None
+    y, x = np.rint(pixel).astype(int)
+    # Pixell prefilters its full input for a cubic spline. Limit it to a
+    # small finite patch around the sample even when the map is large.
+    half = 8
+    if y < half or x < half:
+        return None
+    patch = skymap[y - half : y + half + 1, x - half : x + half + 1]
+    if patch.shape != (2 * half + 1, 2 * half + 1) or not np.all(np.isfinite(patch)):
+        return None
+    return float(patch.at(np.asarray(position)[:, None], mode="spline", order=3)[0])
+
+
 def skycoord_box_to_enmap_box(sky_box: tuple[SkyCoord, SkyCoord]) -> Box:
     """Convert a ``(lower_left, upper_right)`` SkyCoord box to a pixell enmap box.
     Convert to ICRS frame to use internally.

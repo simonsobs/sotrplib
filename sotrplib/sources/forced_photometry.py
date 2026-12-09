@@ -18,6 +18,7 @@ from tqdm import tqdm
 
 from sotrplib.flags import ForcedPhotometryFlag
 from sotrplib.maps.core import ProcessableMap
+from sotrplib.maps.utils import sample_map_cubic
 from sotrplib.maps.weights import (
     PoorWeightsCriteria,
     get_weight_thresholds,
@@ -467,17 +468,10 @@ def _map_flux_at_fit(
     """
     if fit.failed:
         return None
-    dec, ra = _fitted_position(source, fit)
-    y, x = np.round(input_map.flux.sky2pix([dec, ra])).astype(int)
-    ## The spline filters all of the array it gets: use a small patch of the map.
-    half = 8
-    if y < half or x < half:
-        return None
-    patch = input_map.flux[y - half : y + half + 1, x - half : x + half + 1]
-    if patch.shape != (2 * half + 1, 2 * half + 1) or not np.all(np.isfinite(patch)):
-        return None
-    flux = patch.at(np.array([[dec], [ra]]), mode="spline", order=3)[0]
-    return AstroPydanticQuantity(float(flux), input_map.flux_units)
+    flux = sample_map_cubic(input_map.flux, _fitted_position(source, fit))
+    return (
+        AstroPydanticQuantity(flux, input_map.flux_units) if flux is not None else None
+    )
 
 
 def _map_noise_at_fit(
