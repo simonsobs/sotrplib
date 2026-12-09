@@ -9,13 +9,13 @@ from collections.abc import Iterable
 from pathlib import Path
 from uuid import UUID
 
-import numpy as np
 import pandas as pd
 from astropy.time import TimezoneInfo
 from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 from uuid7 import UUID as UUID7
 
+from sotrplib.flags import FlagFilter, flag_mask
 from sotrplib.sifter.core import SifterResult
 from sotrplib.sims.sim_sources import SimulatedSource
 from sotrplib.sources.sources import CrossMatch, MeasuredSource
@@ -23,6 +23,43 @@ from sotrplib.sources.sources import CrossMatch, MeasuredSource
 from .core import SourceOutput
 
 UTC = TimezoneInfo(tzname="utc")
+SOURCE_COLUMNS = ("ra", "dec", "source_id", "name", "variable", "extra")
+LIGHTCURVE_COLUMNS = (
+    "ra",
+    "dec",
+    "ra_uncertainty",
+    "dec_uncertainty",
+    "source_id",
+    "name",
+    "flux",
+    "flux_err",
+    "time",
+    "measurement_id",
+    "frequency",
+    "module",
+    "map_id",
+    "extra",
+    "flags",
+    "flag_overrides",
+)
+CUTOUT_COLUMNS = (
+    "source_id",
+    "measurement_id",
+    "name",
+    "time",
+    "data",
+    "units",
+    "frequency",
+    "module",
+    "map_id",
+    "flags",
+    "flag_overrides",
+)
+
+
+def _uint32_masks(df: pd.DataFrame) -> pd.DataFrame:
+    """lightcurvedb needs flags and flag_overrides as uint32, also with no rows."""
+    return df.astype({"flags": "uint32", "flag_overrides": "uint32"})
 
 
 def catalog_id(match: CrossMatch):
@@ -45,9 +82,11 @@ class ParquetOutput(SourceOutput):
         output_source_candidates: bool = True,
         output_transient_candidates: bool = True,
         output_noise_candidates: bool = False,
+        flag_filter: FlagFilter | None = None,
         log: FilteringBoundLogger | None = None,
     ):
         self.directory = directory
+        self.flag_filter = flag_filter or FlagFilter()
         self.output_source_candidates = output_source_candidates
         self.output_transient_candidates = output_transient_candidates
         self.output_noise_candidates = output_noise_candidates
@@ -109,9 +148,7 @@ class ParquetOutput(SourceOutput):
                     },
                 }
 
-        df = pd.DataFrame.from_dict(output_data.values(), orient="columns")
-
-        return df
+        return pd.DataFrame(output_data.values(), columns=SOURCE_COLUMNS)
 
     def create_lightcurves(
         self, measured: Iterable[MeasuredSource], map_id: UUID7 | None
@@ -151,13 +188,16 @@ class ParquetOutput(SourceOutput):
                     else None,
                     "module": data.array,
                     "map_id": map_id,
-                    "extra": {"flags": data.flags} if data.flags else None,
+                    # Flag values as strings, for example forced.wide_fit.
+                    "extra": {"flags": [str(f) for f in data.flags]}
+                    if data.flags
+                    else None,
+                    "flags": flag_mask(data.flags),
+                    "flag_overrides": 0,
                 }
             )
 
-        df = pd.DataFrame.from_dict(output_data, orient="columns")
-
-        return df
+        return pd.DataFrame(output_data, columns=LIGHTCURVE_COLUMNS)
 
     def create_sifter_lightcurves(
         self, sifter_result: SifterResult, map_id: UUID7 | None
@@ -177,7 +217,9 @@ class ParquetOutput(SourceOutput):
         if self.output_noise_candidates:
             to_chain.append(sifter_result.noise_candidates)
 
-        return self.create_lightcurves(itertools.chain(*to_chain), map_id)
+        return self.create_lightcurves(
+            self.flag_filter.apply(itertools.chain(*to_chain)), map_id
+        )
 
     def create_cutouts(
         self, measured: list[MeasuredSource], map_id: UUID7 | None
@@ -206,12 +248,12 @@ class ParquetOutput(SourceOutput):
                     else None,
                     "module": data.array,
                     "map_id": map_id,
+                    "flags": flag_mask(data.flags),
+                    "flag_overrides": 0,
                 }
             )
 
-        df = pd.DataFrame.from_dict(output_data, orient="columns")
-
-        return df
+        return pd.DataFrame(output_data, columns=CUTOUT_COLUMNS)
 
     def output(
         self,
@@ -226,6 +268,9 @@ class ParquetOutput(SourceOutput):
         Output the source candidates somehow. We also pass the
         input map in case e.g. we wish to reconstruct thumbnails from it.
         """
+        forced_photometry_candidates = self.flag_filter.apply(
+            forced_photometry_candidates
+        )
 
         output_sources = self.create_sources(forced_photometry_candidates)
 
@@ -235,14 +280,19 @@ class ParquetOutput(SourceOutput):
         output_sifter_lightcurves = self.create_sifter_lightcurves(
             sifter_result, map_id=mapcat_id
         )
-        combined_df = pd.concat(
-            [output_lightcurves, output_sifter_lightcurves], ignore_index=True
-        ).assign(flags=np.uint32(0), flag_overrides=np.uint32(0))
+        populated = [
+            table
+            for table in (output_lightcurves, output_sifter_lightcurves)
+            if not table.empty
+        ]
+        combined_df = (
+            pd.concat(populated, ignore_index=True) if populated else output_lightcurves
+        )
         output_cutouts = self.create_cutouts(
             forced_photometry_candidates, map_id=mapcat_id
-        ).assign(flags=np.uint32(0), flag_overrides=np.uint32(0))
-        # Parquet requires one column type. Keep UUIDs binary for the uploader,
-        # and use text across all three files when a catalog supplies names.
+        )
+
+        # Use a common identifier type across the files if any catalog uses names.
         frames = (output_sources, combined_df, output_cutouts)
         if any(
             isinstance(value, str)
@@ -257,11 +307,11 @@ class ParquetOutput(SourceOutput):
             self._sources_filename(map_id=mapcat_id, map_name=map_name),
             index="source_id",
         )
-        combined_df.to_parquet(
+        _uint32_masks(combined_df).to_parquet(
             self._lightcurve_filename(map_id=mapcat_id, map_name=map_name),
             index="measurement_id",
         )
-        output_cutouts.to_parquet(
+        _uint32_masks(output_cutouts).to_parquet(
             self._cutout_filename(map_id=mapcat_id, map_name=map_name),
             index="measurement_id",
         )

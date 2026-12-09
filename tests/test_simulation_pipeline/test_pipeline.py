@@ -10,8 +10,15 @@ from itertools import combinations
 import numpy as np
 import pytest
 from astropy import units as u
+from lightcurvedb.models.pointing import (
+    ConstantPointingModel,
+    PointingModelStats,
+    PolynomialPointingModel,
+)
 
+from sotrplib.flags import FlagDefinition, MapFlag, Severity
 from sotrplib.handlers.basic import PipelineRunner
+from sotrplib.maps.pointing import ConstantPointingOffset
 from sotrplib.maps.preprocessor import MapPreprocessor
 from sotrplib.outputs.core import (
     JSONMapMatchOutput,
@@ -507,6 +514,49 @@ def test_default_matcher_writes_each_map_after_its_analysis(empty_map):
     assert results == []
 
 
+def test_analysis_without_frequency_works_with_pointing_checks_disabled(empty_map):
+    empty_map.frequency = None
+    runner = _recording_runner([], EmptyMapMatcher())
+
+    assert runner.analyze_map(empty_map, []) is not None
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_analysis_flags_high_pointing_residuals(empty_map, monkeypatch, cached):
+    model = ConstantPointingModel(ra_offset=0 * u.deg, dec_offset=0 * u.deg)
+    stats = PointingModelStats(
+        stddev_ra_offset=3 * u.arcmin, stddev_dec_offset=0 * u.arcmin, n_sources=6
+    )
+    if cached:
+        empty_map.pointing_model = model
+        empty_map.pointing_model_stats = stats
+    runner = _recording_runner([], EmptyMapMatcher())
+    runner.pointing_residual_model = ConstantPointingOffset()
+
+    def build_model(pointing_sources):
+        assert not cached
+        return model, stats
+
+    monkeypatch.setattr(runner.pointing_residual_model, "build_model", build_model)
+
+    result = runner.analyze_map(empty_map, [])
+
+    assert any(flag.code == "pointing_residuals_high" for flag in result.flags)
+
+
+def test_analysis_ignores_legacy_polynomial_model_scatter(empty_map):
+    empty_map.pointing_model = PolynomialPointingModel(poly_order=1)
+    empty_map.pointing_model_stats = PointingModelStats(
+        stddev_ra_offset=3 * u.arcmin, stddev_dec_offset=0 * u.arcmin
+    )
+    runner = _recording_runner([], EmptyMapMatcher())
+    runner.pointing_residual_model = ConstantPointingOffset()
+
+    result = runner.analyze_map(empty_map, [])
+
+    assert all(not flag.code.startswith("pointing_") for flag in result.flags)
+
+
 def test_hold_all_maps_writes_after_all_analyses(empty_map):
     events = []
     runner = _recording_runner(events, EmptyMapMatcher(hold_all_maps=True))
@@ -564,3 +614,56 @@ def test_runner_releases_map_made_by_preprocessor(empty_map):
     (new_map,) = preprocessor.new_maps
     assert not any(isinstance(v, np.ndarray) for v in vars(new_map).values())
     assert not any(isinstance(v, np.ndarray) for v in vars(empty_map).values())
+
+
+class _FlagMap(MapPreprocessor):
+    def preprocess(self, input_map):
+        input_map.add_flag(MapFlag(code="mask_not_applied", detail="galaxy"))
+        input_map.add_flag(MapFlag(code="test_bad"))
+        return input_map
+
+
+def test_pipeline_bad_map_flags_go_on_each_measurement(
+    tmp_path,
+    monkeypatch,
+    map_with_sources: tuple[SimulatedMap, list[RegisteredSource]],
+):
+    monkeypatch.setitem(
+        MapFlag.definitions,
+        "test_bad",
+        FlagDefinition(severity=Severity.BAD, description="test"),
+    )
+    new_map, sources = map_with_sources
+    runner = PipelineRunner(
+        map_coadder=None,
+        source_catalogs=[RegisteredSourceCatalog(sources=sources)],
+        source_injector=None,
+        preprocessors=[_FlagMap()],
+        pointing_provider=None,
+        ## no pointing sources: the pointing model has no sources
+        pointing_residual_model=ConstantPointingOffset(),
+        postprocessors=None,
+        source_simulators=None,
+        forced_photometry=TwoDGaussianFitter(mode="lmfit"),
+        source_subtractor=None,
+        blind_search=SigmaClipBlindSearch(),
+        sifter=DefaultSifter(),
+        source_outputs=[PickleSerializer(directory=tmp_path)],
+        map_outputs=None,
+        map_matcher=MultiArrayMapMatcher(min_arrays=1),
+    )
+
+    input_map = copy.deepcopy(new_map)
+    results = runner.run([input_map])
+
+    warnings = {
+        MapFlag(code="mask_not_applied", detail="galaxy"),
+        MapFlag(code="pointing_not_corrected"),
+    }
+    ## the map keeps all its flags
+    assert warnings | {MapFlag(code="test_bad")} <= set(input_map.flags)
+    forced, sifter_result = results[0]
+    assert forced
+    for source in forced + sifter_result.source_candidates:
+        assert MapFlag(code="test_bad") in source.flags
+        assert not warnings & set(source.flags)

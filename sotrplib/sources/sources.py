@@ -8,9 +8,16 @@ from astropy import units as u
 from astropydantic import AstroPydanticQuantity, AstroPydanticTime, AstroPydanticUnit
 from numpydantic import NDArray
 from pixell import reproject
-from pydantic import UUID7, BaseModel, Field, PrivateAttr
+from pydantic import (
+    UUID7,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    computed_field,
+)
 from structlog.types import FilteringBoundLogger
 
+from sotrplib.flags import AnyFlag, Flag, ForcedPhotometryFlag, has_flag, is_bad
 from sotrplib.maps.core import ProcessableMap
 
 
@@ -75,9 +82,18 @@ class RegisteredSource(BaseSource):
     observation_mean_time: AstroPydanticTime | None = None
     observation_end_time: AstroPydanticTime | None = None
 
-    flags: list[str] | None = None
+    flags: list[AnyFlag] = Field(default_factory=list)
 
     _log: FilteringBoundLogger = PrivateAttr(default_factory=structlog.get_logger)
+
+    def add_flag(self, flag: Flag) -> None:
+        """Add a flag. Do nothing if a flag with the same value and detail is there."""
+        if flag not in self.flags:
+            self.flags.append(flag)
+
+    def has_flag(self, value: Flag | str) -> bool:
+        """True if the source has a flag with this value. Ignores ``detail``."""
+        return has_flag(self.flags, value)
 
     def add_crossmatch(self, crossmatch: CrossMatch):
         """
@@ -155,8 +171,6 @@ class MeasuredSource(RegisteredSource):
         "simulated",
     ] = "lmfit_2d_gaussian"
     fit_params: dict | None = None
-    fit_failed: bool = False
-    fit_failure_reason: str | None = None
 
     thumbnail: NDArray | None = None
     thumbnail_res: AstroPydanticQuantity[u.arcmin] | None = None
@@ -167,6 +181,12 @@ class MeasuredSource(RegisteredSource):
     "None if the source is at the middle of the thumbnail."
 
     _log: FilteringBoundLogger = PrivateAttr(default_factory=structlog.get_logger)
+
+    @computed_field
+    @property
+    def fit_failed(self) -> bool:
+        """True if a forced photometry flag has BAD severity."""
+        return is_bad(f for f in self.flags if isinstance(f, ForcedPhotometryFlag))
 
     def set_map(self, input_map: ProcessableMap) -> "MeasuredSource":
         """

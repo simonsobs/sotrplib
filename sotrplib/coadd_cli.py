@@ -100,7 +100,8 @@ def main():
         if coadd is None:
             if failed_map_ids:
                 raise RuntimeError(
-                    f"All {len(failed_map_ids)} input maps failed; no coadd built."
+                    f"All {len(failed_map_ids)} input maps failed or were "
+                    "excluded; no coadd built."
                 )
             log.warning("sotrp_coadd.no_maps_found")
             return

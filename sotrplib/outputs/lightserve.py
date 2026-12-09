@@ -6,11 +6,12 @@ import httpx
 import uuid7
 from astropy.time import TimezoneInfo
 from lightcurvedb.models.cutout import Cutout
-from lightcurvedb.models.flux import FluxMeasurement
+from lightcurvedb.models.flux import FluxMeasurement, MeasurementMetadata
 from soauth.toolkit.client import SOAuth
 from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 
+from sotrplib.flags import FlagFilter, flag_mask
 from sotrplib.sifter.core import SifterResult
 from sotrplib.sims.sim_sources import SimulatedSource
 from sotrplib.sources.sources import MeasuredSource
@@ -31,9 +32,11 @@ class LightServeOutput(SourceOutput):
         hostname: str,
         token_tag: str | None = None,
         identity_server: str | None = None,
+        flag_filter: FlagFilter | None = None,
         log: FilteringBoundLogger | None = None,
     ):
         self.hostname = hostname
+        self.flag_filter = flag_filter or FlagFilter()
         self.token_tag = token_tag
         self.identity_server = identity_server
         self.log = log or get_logger()
@@ -73,7 +76,9 @@ class LightServeOutput(SourceOutput):
             (st["source_id"], st["source_id"]) for st in source_translations
         )
 
-        for source in forced_photometry_candidates + sifter_result.source_candidates:
+        for source in self.flag_filter.apply(
+            forced_photometry_candidates + sifter_result.source_candidates
+        ):
             if not source.crossmatches:
                 self.log.warning(
                     "lightserve.output.skipping_source_no_crossmatch",
@@ -120,9 +125,8 @@ class LightServeOutput(SourceOutput):
                     if source.err_flux is not None
                     else 0.0
                 ),
-                extra={
-                    "map_id": mapcat_id,
-                },
+                extra=MeasurementMetadata(flags=[str(f) for f in source.flags]),
+                flags=flag_mask(source.flags),
             ).model_dump_json()
 
             cut = (
@@ -133,6 +137,7 @@ class LightServeOutput(SourceOutput):
                     units=source.thumbnail_unit.to_string(),
                     frequency=90,
                     module="i1",
+                    flags=flag_mask(source.flags),
                 ).model_dump_json()
                 if source.thumbnail is not None
                 else "null"
