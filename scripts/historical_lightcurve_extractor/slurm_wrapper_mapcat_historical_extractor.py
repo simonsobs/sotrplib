@@ -75,8 +75,8 @@ def parser() -> ap.ArgumentParser:
     )
     p.add_argument(
         "--mapcat",
-        default=os.environ.get("MAPCAT_DATABASE_NAME"),
-        help="mapcat SQLite file to select the maps from. Default: $MAPCAT_DATABASE_NAME.",
+        default=os.environ.get("MAPCAT_SQLITE_PATH"),
+        help="mapcat SQLite file to select the maps from. Default: $MAPCAT_SQLITE_PATH.",
     )
     p.add_argument(
         "--start-time",
@@ -404,7 +404,7 @@ def slurm(
 
 cd {args.code_dir}
 source {venv}/bin/activate
-{env_setup}export MAPCAT_DATABASE_NAME={args.mapcat}
+{env_setup}export MAPCAT_SQLITE_PATH={args.mapcat}
 export socat_client_client_type=db
 export socat_model_database_name={socat_db_path}
 export sotrp_runner=basic
@@ -426,7 +426,7 @@ def main(argv: list[str] | None = None) -> list[str]:
     args = p.parse_args(argv)
 
     if not args.mapcat:
-        p.error("give --mapcat or set MAPCAT_DATABASE_NAME")
+        p.error("give --mapcat or set MAPCAT_SQLITE_PATH")
     if args.socat_id and not args.copy_from_socat_db:
         p.error("--socat-id needs --copy-from-socat-db")
     if not (len(args.ra) == len(args.dec) == len(args.source_id)):

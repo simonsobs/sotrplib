@@ -18,12 +18,12 @@ from pixell import enmap
 
 from sotrplib.sims import (
     maps,
-    sim_source_generators,
     source_injector,
 )
 
 # from sotrplib.outputs.core import MapOutputSerializer
 from sotrplib.sims.maps import SimulatedMap
+from sotrplib.sims.sim_sources import FixedSimulatedSource
 from sotrplib.utils.utils import get_fwhm
 
 
@@ -75,8 +75,6 @@ def map_with_single_asymmetric_source(empty_map, fixed_source_map_builder):
 
 @pytest.fixture(scope="session", autouse=True)
 def mapset_with_sources():
-    min_flux = u.Quantity(1.0, "Jy")
-    max_flux = u.Quantity(1.1, "Jy")
     map_sim_params = maps.SimulationParameters()
     ## not all the way to the edge to avoid edge effects in photometry
     left = map_sim_params.center_ra - map_sim_params.width_ra / 2.5
@@ -85,22 +83,19 @@ def mapset_with_sources():
     top = map_sim_params.center_dec + map_sim_params.width_dec / 2.5
     map_sim_params.map_noise = u.Quantity(0.001, "Jy")
     start_time = Time("2025-01-01T00:00:00", scale="utc")
-    number = 3
-
-    generator = sim_source_generators.FixedSourceGenerator(
-        min_flux=min_flux,
-        max_flux=max_flux,
-        number=number,
-        catalog_fraction=1.0,
-    )
-
-    sources, _ = generator.generate(
-        sky_box=[SkyCoord(ra=left, dec=bottom), SkyCoord(ra=right, dec=top)]
-    )
+    sources = [
+        FixedSimulatedSource(
+            position=SkyCoord(
+                ra=left + (right - left) * fraction, dec=map_sim_params.center_dec
+            ),
+            flux=1.05 * u.Jy,
+        )
+        for fraction in (0.25, 0.5, 0.75)
+    ]
     ret_maps = []
     for i in range(10):
         start_obs = start_time + TimeDelta(i, format="jd")
-        end_obs = start_time + TimeDelta(8 / 24, format="jd")
+        end_obs = start_obs + TimeDelta(8 / 24, format="jd")
         base_map = maps.SimulatedMap(
             observation_start=start_obs,
             observation_end=end_obs,

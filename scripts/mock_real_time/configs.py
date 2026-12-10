@@ -381,7 +381,7 @@ def coadd_analysis_config(
 
 def env_text(run: RunConfig) -> str:
     return f"""# Environment of the jobs of the mock real-time run in {run.root}.
-export MAPCAT_DATABASE_NAME={run.live_mapcat}
+export MAPCAT_SQLITE_PATH={run.live_mapcat}
 export MAPCAT_DEPTH_ONE_PARENT={run.depth_one_parent}
 export MAPCAT_DEPTH_ONE_COADD_PARENT={run.coadd_parent}
 export socat_client_client_type=db

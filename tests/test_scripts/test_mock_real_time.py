@@ -276,7 +276,7 @@ def test_init_writes_run_dir(tmp_path, mock):
     assert run.n_days == 3 and run.runner == "basic"
     assert run.live_mapcat.exists() and run.live_socat.exists()
     env = run.env_file.read_text()
-    assert f"MAPCAT_DATABASE_NAME={run.live_mapcat}" in env
+    assert f"MAPCAT_SQLITE_PATH={run.live_mapcat}" in env
     assert f"socat_model_database_name={run.live_socat}" in env
     assert "services.env" in env
     assert len(run.observations()) == 3

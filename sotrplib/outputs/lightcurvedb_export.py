@@ -37,13 +37,15 @@ import asyncio
 import json
 import sqlite3
 from pathlib import Path
+from uuid import UUID
 
 import pandas as pd
 import uuid7
 from lightcurvedb.config import Settings as LightcurveDBSettings
 from lightcurvedb.models.cutout import Cutout
+from lightcurvedb.models.exceptions import SourceNotFoundException
 from lightcurvedb.models.flux import FluxMeasurement
-from lightcurvedb.models.source import Source
+from lightcurvedb.models.source import Source, signed_ra
 from structlog import get_logger
 
 log = get_logger()
@@ -92,14 +94,13 @@ def resolve_source_identity(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def load_socat_name_to_id(socat_db_path: Path) -> dict[str, str]:
-    """Map registered-source name -> socat UUID string, straight from
-    socat's sqlite `fixed_sources` table (SSOs aren't in there, so not
-    every forced_photometry source_id will resolve -- that's expected)."""
+    """Map fixed SOCat source names to their shared LightcurveDB UUIDs."""
     if not Path(socat_db_path).exists():
         return {}
     with sqlite3.connect(socat_db_path) as connection:
         rows = connection.execute(
-            "SELECT name, source_id FROM fixed_sources"
+            "SELECT name, source_id FROM sources "
+            "WHERE name IS NOT NULL AND ra IS NOT NULL AND dec IS NOT NULL"
         ).fetchall()
     return {name: source_id for name, source_id in rows}
 
@@ -116,20 +117,26 @@ def build_lightcurvedb_sources(
     """
     sources = []
     name_to_lc_id = {}
+    n_linked = 0
     for name, group in df.groupby("_identity_name"):
         socat_id = group["_identity_socat_id"].dropna()
         socat_id = socat_id.iloc[0] if len(socat_id) else socat_name_to_id.get(name)
+        try:
+            source_id = UUID(str(socat_id or name))
+        except ValueError:
+            source_id = uuid7.create()
+        else:
+            n_linked += 1
         source = Source(
-            socat_id=socat_id,
-            name=name,
-            ra=float(group["ra"].mean()),
+            source_id=source_id,
+            name=str(name),
+            ra=signed_ra(float(group["ra"].mean())),
             dec=float(group["dec"].mean()),
             variable=False,
         )
         sources.append(source)
         name_to_lc_id[name] = str(source.source_id)
 
-    n_linked = sum(1 for s in sources if s.socat_id is not None)
     log.info(
         "lightcurvedb_export.built_sources",
         n_sources=len(sources),
@@ -183,7 +190,7 @@ def build_flux_measurements(
                 module=module,
                 source_id=name_to_lc_id[identity_name],
                 time=pd.Timestamp(time_unix, unit="s", tz="utc").to_pydatetime(),
-                ra=float(ra),
+                ra=signed_ra(float(ra)),
                 dec=float(dec),
                 ra_uncertainty=float(err_ra) if pd.notna(err_ra) else None,
                 dec_uncertainty=float(err_dec) if pd.notna(err_dec) else None,
@@ -253,8 +260,15 @@ async def _ingest(
     settings: LightcurveDBSettings,
 ):
     async with settings.backend as backend:
-        await backend.sources.create_batch(sources)
-        log.info("lightcurvedb_export.registered_sources", n=len(sources))
+        missing = []
+        for source in sources:
+            try:
+                await backend.sources.get(source.source_id)
+            except SourceNotFoundException:
+                missing.append(source)
+        if missing:
+            await backend.sources.create_batch(missing)
+        log.info("lightcurvedb_export.registered_sources", n=len(missing))
 
         await backend.fluxes.create_batch(flux_measurements)
         log.info("lightcurvedb_export.ingested_fluxes", n=len(flux_measurements))

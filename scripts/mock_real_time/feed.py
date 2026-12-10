@@ -43,7 +43,11 @@ def create_live_mapcat(source: Path, live: Path) -> None:
                 "AND name NOT LIKE 'sqlite_%' ORDER BY type = 'index', name"
             )
         ]
-        versions = src.execute("SELECT version_num FROM alembic_version").fetchall()
+        versions = (
+            src.execute("SELECT version_num FROM alembic_version").fetchall()
+            if _columns(src, "alembic_version")
+            else []
+        )
     finally:
         src.close()
 
@@ -51,7 +55,8 @@ def create_live_mapcat(source: Path, live: Path) -> None:
     try:
         for sql in statements:
             dst.execute(sql)
-        dst.executemany("INSERT INTO alembic_version VALUES (?)", versions)
+        if versions:
+            dst.executemany("INSERT INTO alembic_version VALUES (?)", versions)
         dst.commit()
     finally:
         dst.close()
@@ -216,26 +221,25 @@ def reset_unfinished_status(live: Path, start: datetime, end: datetime) -> int:
         con.close()
 
 
-def update_sky_coverage() -> int:
+def update_sky_coverage(live: Path, depth_one_parent: Path) -> int:
     """
     Fill the sky coverage of the live maps that have no coverage rows (the
-    mapcat `updatesky` command). Uses MAPCAT_DATABASE_NAME and
-    MAPCAT_DEPTH_ONE_PARENT, which must be set before mapcat is imported.
+    mapcat `updatesky` command).
     Returns the number of new coverage rows.
     """
-    from mapcat.database.sky_coverage import SkyCoverageTable
-    from mapcat.helper import settings
-    from mapcat.toolkit.update_sky_coverage import core
-    from sqlmodel import func, select
+    from lightcurvedb.client.sync import StorageClient
+    from lightcurvedb.config import Settings
+    from lightcurvedb.toolkit.maps.update_sky_coverage import core
 
     def count() -> int:
-        with settings.session() as session:
-            return session.execute(
-                select(func.count()).select_from(SkyCoverageTable)
-            ).scalar()
+        with sqlite3.connect(live) as connection:
+            return connection.execute(
+                "SELECT COUNT(*) FROM depth_one_sky_coverage"
+            ).fetchone()[0]
 
     before = count()
-    core(session=settings.session)
+    with StorageClient(Settings(backend_type="sqlite", sqlite_path=live)) as client:
+        core(client, relative_to=depth_one_parent)
     return count() - before
 
 

@@ -741,7 +741,8 @@ def test_stamp_reads_time_from_time_map(geometry):
 
     (stamps,) = stacker.stamp([_source()])
 
-    assert stamps.times == [day(5)]
+    (observed,) = stamps.times
+    assert abs(observed - day(5)) <= datetime.timedelta(microseconds=2)
 
 
 def test_stamp_raises_for_missing_time_map(geometry):

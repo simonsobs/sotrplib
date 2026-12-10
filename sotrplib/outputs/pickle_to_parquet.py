@@ -21,6 +21,7 @@ import argparse as ap
 import json
 import pickle
 from pathlib import Path
+from uuid import UUID
 
 import numpy as np
 import pandas as pd
@@ -90,7 +91,7 @@ def _plain_scalar(name: str, value):
         # thumbnail_res etc. carry a (ra, dec) pixel-scale pair rather than
         # a single scalar -- fall back to a plain list for those.
         return float(arr.item()) if arr.size == 1 else [float(x) for x in arr]
-    if isinstance(value, u.UnitBase):
+    if isinstance(value, (u.UnitBase, UUID)):
         return str(value)
     if isinstance(value, np.ndarray):
         return value.tolist()
@@ -188,7 +189,8 @@ def records_from_pickle(pickle_path: Path, keep_thumbnails: bool = False) -> lis
                 )
                 continue
             record = flatten_source(source, keep_thumbnails=keep_thumbnails)
-            record["map_id"] = map_id
+            if record.get("map_id") is None and map_id not in (None, ""):
+                record["map_id"] = str(map_id)
             record["category"] = category
             record["source_pickle"] = pickle_path.name
             records.append(record)

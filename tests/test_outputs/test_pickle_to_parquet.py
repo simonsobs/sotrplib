@@ -11,6 +11,7 @@ import json
 import astropy.units as u
 import numpy as np
 import pandas as pd
+import uuid7
 from astropy.time import Time
 
 from sotrplib.outputs.core import PickleSerializer
@@ -41,7 +42,10 @@ def make_candidate(**overrides):
 
 def test_convert_flattens_forced_photometry(tmp_path):
     candidate = make_candidate()
-    pickle_path = list(_write_pickle(tmp_path, forced_photometry=[candidate]))[0]
+    map_id = uuid7.create()
+    (pickle_path,) = _write_pickle(
+        tmp_path, forced_photometry=[candidate], map_id=map_id
+    )
 
     out_parquet = tmp_path / "out.parquet"
     df = convert([pickle_path], out_parquet)
@@ -56,7 +60,7 @@ def test_convert_flattens_forced_photometry(tmp_path):
     assert row["flux"] == 42.0
     assert row["frequency"] == 90.0
     assert row["category"] == "forced_photometry"
-    assert row["map_id"] == "test_map"
+    assert row["map_id"] == str(map_id)
     assert row["n_crossmatches"] == 1
     assert "thumbnail" not in df.columns  # dropped by default
 
@@ -114,7 +118,7 @@ def _write_pickle(
     tmp_path,
     forced_photometry=None,
     sifter_result=None,
-    map_id="test_map",
+    map_id=None,
 ):
     serializer = PickleSerializer(directory=tmp_path)
     serializer.output(
@@ -123,6 +127,7 @@ def _write_pickle(
         or SifterResult(
             source_candidates=[], transient_candidates=[], noise_candidates=[]
         ),
-        map_id=map_id,
+        map_name="test_map",
+        mapcat_id=map_id,
     )
     return sorted(tmp_path.glob("*.pickle"))

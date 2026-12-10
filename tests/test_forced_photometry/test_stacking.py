@@ -41,7 +41,7 @@ def test_stacker(map_catalog, create_test_maps):
 
     update_sky_coverage.core(map_catalog)
 
-    end_time = Time("2025-01-10T00:00:00", scale="utc")
+    end_time = Time("2025-01-11T00:00:00", scale="utc")
     start_time = end_time - TimeDelta(11, format="jd")
 
     db_reader = RhoKappaMapReader(

@@ -221,7 +221,11 @@ def do_feed(run: RunConfig, obs: int) -> dict:
         tubes=run.tubes,
         exclude=feed.read_exclude_list(run.exclude_maps_csv),
     )
-    n_coverage = feed.update_sky_coverage() if new else 0
+    n_coverage = (
+        feed.update_sky_coverage(run.live_mapcat, Path(run.depth_one_parent))
+        if new
+        else 0
+    )
     return {"n_maps": len(new), "n_coverage_rows": n_coverage}
 
 

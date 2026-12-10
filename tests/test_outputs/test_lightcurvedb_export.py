@@ -113,10 +113,10 @@ def test_build_sources_links_known_names_and_leaves_others_unlinked():
     assert set(name_to_lc_id) == {"ACT-S J0058.5+0620", "52768"}
 
     linked = next(s for s in sources if s.name == "ACT-S J0058.5+0620")
-    assert str(linked.socat_id) == socat_name_to_id["ACT-S J0058.5+0620"]
+    assert str(linked.source_id) == socat_name_to_id["ACT-S J0058.5+0620"]
 
     unlinked = next(s for s in sources if s.name == "52768")
-    assert unlinked.socat_id is None
+    assert unlinked.source_id != linked.source_id
 
     # position is the mean of that source's own measurements
     assert linked.ra == pytest.approx((14.640625 + 14.640700) / 2)
@@ -250,7 +250,7 @@ def test_transient_candidate_crossmatched_to_known_source_shares_its_source():
 
     assert len(sources) == 1
     assert sources[0].name == "ACT-S J0058.5+0620"
-    assert str(sources[0].socat_id) == known_socat_id
+    assert str(sources[0].source_id) == known_socat_id
 
     measurements = build_flux_measurements(df, name_to_lc_id)
     assert len({fm.source_id for fm in measurements}) == 1
@@ -278,7 +278,7 @@ def test_uncrossmatched_transient_gets_its_own_source():
 
     assert len(sources) == 1
     assert sources[0].name == "SO-T J023444+0757.9"
-    assert sources[0].socat_id is None
+    assert sources[0].source_id.version == 7
 
 
 def test_unresolvable_rows_are_dropped_not_crashed():
