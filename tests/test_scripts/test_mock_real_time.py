@@ -177,6 +177,27 @@ def _write_observations(run, hours):
     )
 
 
+def test_do_feed_retries_coverage_after_copy(tmp_path, mock, monkeypatch):
+    feed = mock["feed"]
+    mockrt = mock["mockrt"]
+    source = tmp_path / "source.sqlite"
+    _source_mapcat(source)
+    run = _run(mock, tmp_path)
+    run.source_mapcat = str(source)
+    _write_observations(run, [2])
+    feed.create_live_mapcat(source, run.live_mapcat)
+
+    def unavailable(live, depth_one_parent):
+        raise OSError("coverage unavailable")
+
+    monkeypatch.setattr(feed, "update_sky_coverage", unavailable)
+    with pytest.raises(OSError, match="coverage unavailable"):
+        mockrt.do_feed(run, 0)
+
+    monkeypatch.setattr(feed, "update_sky_coverage", lambda live, depth_one_parent: 2)
+    assert mockrt.do_feed(run, 0) == {"n_maps": 0, "n_coverage_rows": 2}
+
+
 def test_list_observations(tmp_path, mock):
     feed = mock["feed"]
     source = tmp_path / "source.sqlite"
