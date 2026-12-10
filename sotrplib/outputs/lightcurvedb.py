@@ -55,6 +55,9 @@ class LightcurveDBOutput(SourceOutput):
         instrument: str = "latr",
         flag_filter: FlagFilter | None = None,
         log: FilteringBoundLogger | None = None,
+        *,
+        mapcat_catalog: str = "default",
+        photometry_product: str = "forced",
     ):
         self.settings = settings
         self.flag_filter = flag_filter or FlagFilter()
@@ -62,6 +65,8 @@ class LightcurveDBOutput(SourceOutput):
         self.create_instruments = create_instruments
         self.telescope = telescope
         self.instrument = instrument
+        self.mapcat_catalog = mapcat_catalog
+        self.photometry_product = photometry_product
         self.log = log or get_logger()
 
     async def _lookup_or_create_source_id(
@@ -141,7 +146,7 @@ class LightcurveDBOutput(SourceOutput):
         map_time: Time | None = None,
         map_name: str | None = None,
         mapcat_id: uuid7.UUID | None = None,
-    ) -> tuple[FluxMeasurement, Cutout] | None:
+    ) -> tuple[FluxMeasurement, Cutout | None] | None:
         if not input_measurement.crossmatches:
             self.log.warning(
                 "lightcurvedb.output.skipping_source_no_crossmatch",
@@ -173,7 +178,21 @@ class LightcurveDBOutput(SourceOutput):
 
         frequency = int(input_measurement.frequency.to_value("GHz"))
         module = input_measurement.array
+        metadata = {"flags": [str(f) for f in input_measurement.flags]}
         map_id = input_measurement.map_id or mapcat_id
+        if map_id is not None:
+            metadata["map_id"] = str(map_id)
+            map_type = input_measurement.map_type
+            if map_type is not None:
+                metadata.update(
+                    map_type=map_type,
+                    mapcat_catalog=self.mapcat_catalog,
+                    photometry_product=self.photometry_product,
+                )
+                if input_measurement.fit_failed or input_measurement.flux is None:
+                    metadata["photometry_failure"] = (
+                        "Forced photometry returned no usable flux"
+                    )
 
         fm = FluxMeasurement(
             measurement_id=input_measurement.measurement_id,
@@ -211,10 +230,7 @@ class LightcurveDBOutput(SourceOutput):
                 if input_measurement.err_flux is not None
                 else 0.0
             ),
-            extra=MeasurementMetadata(
-                flags=[str(f) for f in input_measurement.flags],
-                **({"map_id": str(map_id)} if map_id is not None else {}),
-            ),
+            extra=MeasurementMetadata(**metadata),
             flags=flag_mask(input_measurement.flags),
         )
 
@@ -253,7 +269,7 @@ class LightcurveDBOutput(SourceOutput):
         map_time: Time | None = None,
         map_name: str | None = None,
         mapcat_id: uuid7.UUID | None = None,
-    ) -> tuple[list[FluxMeasurement], list[Cutout]]:
+    ) -> tuple[list[FluxMeasurement], list[Cutout | None]]:
         flux_measurements = []
         cutouts = []
 
@@ -304,28 +320,43 @@ class LightcurveDBOutput(SourceOutput):
     async def _upload_sources(
         self,
         flux_measurements: list[FluxMeasurement],
-        cutouts: list[Cutout],
+        cutouts: list[Cutout | None],
     ) -> int:
         async with self.settings.backend as backend:
             if self.create_instruments:
                 await self._create_missing_instruments(backend, flux_measurements)
-            # create_batch() doesn't return the created IDs (neither the
-            # postgres nor the parquet backend implementation does, despite
-            # _upload_sources previously assuming otherwise) -- use each
-            # FluxMeasurement's own measurement_id (client-generated above)
-            # to link its cutout instead of relying on a return value.
-            await backend.fluxes.create_batch(flux_measurements)
-            processed_cutouts = [
-                Cutout(
-                    measurement_id=fm.measurement_id,
-                    **cutout.model_dump(exclude={"measurement_id"}),
-                )
-                for fm, cutout in zip(flux_measurements, cutouts)
-                if cutout is not None
-            ]
-            await backend.cutouts.create_batch(processed_cutouts)
+            create_for_map = getattr(backend.fluxes, "create_for_map", None)
+            legacy_fluxes = []
+            legacy_cutouts = []
+            successful = 0
+            for fm, cutout in zip(flux_measurements, cutouts, strict=True):
+                key = getattr(fm, "map_photometry_key", None)
+                if create_for_map is not None and key is not None:
+                    failure = getattr(fm.extra, "photometry_failure", None)
+                    if failure is not None:
+                        self.log.warning(
+                            "lightcurvedb.output.skipping_failed_map_photometry",
+                            source_id=str(fm.source_id),
+                            **key.model_dump(mode="json"),
+                            reason=failure,
+                        )
+                    else:
+                        await create_for_map(fm, cutout=cutout)
+                        successful += 1
+                else:
+                    legacy_fluxes.append(fm)
+                    if cutout is not None:
+                        legacy_cutouts.append(
+                            cutout.model_copy(
+                                update={"measurement_id": fm.measurement_id}
+                            )
+                        )
+            if legacy_fluxes:
+                await backend.fluxes.create_batch(legacy_fluxes)
+            if legacy_cutouts:
+                await backend.cutouts.create_batch(legacy_cutouts)
 
-        return len(flux_measurements)
+        return successful + len(legacy_fluxes)
 
     async def _flux_upload_flow(
         self,

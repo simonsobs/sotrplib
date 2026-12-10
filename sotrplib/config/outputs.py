@@ -93,6 +93,10 @@ class LightcurveDBOutputConfig(OutputConfig):
     "The telescope of the instruments that the output creates."
     instrument: str = "latr"
     "The instrument name of the instruments that the output creates."
+    mapcat_catalog: str = "default"
+    "Stable name of the MapCat archive. Use the same value in live and historical processing."
+    photometry_product: str = "forced"
+    "Name of the photometry product used to identify retries of a measurement."
     flag_filter: FlagFilter = Field(default_factory=FlagFilter)
     "Measurements to exclude by flag. The default excludes nothing."
 
@@ -104,6 +108,8 @@ class LightcurveDBOutputConfig(OutputConfig):
             create_instruments=self.create_instruments,
             telescope=self.telescope,
             instrument=self.instrument,
+            mapcat_catalog=self.mapcat_catalog,
+            photometry_product=self.photometry_product,
             flag_filter=self.flag_filter,
             log=log,
         )
