@@ -25,27 +25,19 @@ We like the package `uv` for managing packages and installing repos.
 If you don't have it you can `pip install uv` or just pull it from their site 
 `curl -LsSf https://astral.sh/uv/install.sh | sh`
 
-sotrplib requires Python 3.12 or later. Make a virtual environment and install
-the package:
+sotrplib requires Python 3.12 or later and LightcurveDB 0.2 or later. Until
+LightcurveDB 0.2 is released, install SOTRPLib with a matching local LightcurveDB
+checkout. From the SOTRPLib directory, install both repositories together.
 
 ```
 uv venv --python=3.12
 source .venv/bin/activate
-uv pip install .
-```
-
-To use unreleased LightcurveDB features such as historical extraction, use a
-matching local LightcurveDB checkout. From the SOTRPLib directory, install both
-repositories together.
-
-```console
 uv pip install -e '../lightcurvedb[map-tools,source-tools]' -e .
 ```
 
 To install the development tools and run the full test suite, include the
-`dev` and `prefect` extras.
-
-`uv pip install -e ".[dev,prefect]"`
+`dev` and `prefect` extras by replacing the final `-e .` with
+`-e '.[dev,prefect]'`.
 
 The pre-commit hook formats your code with `ruff` when you commit. The tests
 use `pytest`.
