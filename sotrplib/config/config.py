@@ -21,6 +21,7 @@ from .outputs import (
     MapMatchOutputConfigTypes,
     MapOutputConfigTypes,
     SourceOutputConfigTypes,
+    TransientSelectionConfig,
 )
 from .pointing_residual import (
     AllPointingResidualConfigTypes,
@@ -96,6 +97,9 @@ class Settings(BaseSettings):
     map_matcher: AllMapMatcherConfigTypes = Field(default_factory=EmptyMapMatcherConfig)
     "Grouping of transient candidates across maps of the same observation"
 
+    transient_selection: TransientSelectionConfig | None = None
+    "Optional direct promotion of confirmed map-match groups."
+
     source_outputs: list[SourceOutputConfigTypes] = []
     "Source output settings"
 
@@ -155,6 +159,10 @@ class Settings(BaseSettings):
             "map_outputs": [x.to_output(log=log) for x in self.map_outputs],
             "map_match_outputs": [x.to_output(log=log) for x in self.map_match_outputs],
         }
+        if self.transient_selection is not None:
+            contents["map_match_outputs"].append(
+                self.transient_selection.to_output(log=log)
+            )
         return contents
 
     def to_runner(self) -> BaseRunner:

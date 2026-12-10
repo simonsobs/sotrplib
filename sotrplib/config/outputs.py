@@ -18,6 +18,7 @@ from sotrplib.outputs.core import (
 from sotrplib.outputs.lightcurvedb import LightcurveDBOutput
 from sotrplib.outputs.lightserve import LightServeOutput
 from sotrplib.outputs.parquet import ParquetOutput
+from sotrplib.outputs.transient_selection import DirectTransientSelection
 
 
 class OutputConfig(BaseModel, ABC):
@@ -148,6 +149,35 @@ class JSONMapMatchOutputConfig(OutputConfig):
             directory=self.directory,
             include_all_groups=self.include_all_groups,
             log=log,
+        )
+
+
+class TransientSelectionConfig(BaseModel):
+    """Opt-in promotion of confirmed map-match groups in LightcurveDB."""
+
+    mode: Literal["direct"] = "direct"
+    min_significance: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    queue_historical_extraction: bool = True
+    mapcat_catalog: str = Field(default="default", min_length=1)
+    override_settings: dict | None = None
+
+    def to_output(
+        self, log: FilteringBoundLogger | None = None
+    ) -> DirectTransientSelection:
+        settings = LightcurveDBSettings(**(self.override_settings or {}))
+        if settings.backend_type not in ("postgres", "timescale"):
+            raise ValueError(
+                "Direct transient selection requires PostgreSQL or TimescaleDB"
+            )
+        return DirectTransientSelection(
+            LightcurveDBOutput(
+                settings,
+                mapcat_catalog=self.mapcat_catalog,
+                photometry_product="blind",
+                log=log,
+            ),
+            self.min_significance,
+            self.queue_historical_extraction,
         )
 
 

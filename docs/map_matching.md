@@ -408,3 +408,34 @@ Limits
   bands.
 - The map matcher compares only the maps of one run, and it compares all
   of them. It does not apply a time cut.
+
+### Direct transient selection
+
+Set `transient_selection` to promote map-match groups automatically in the
+shared LightcurveDB used by SoCat. Use a multi-array map matcher. The matcher's
+confirmation criteria still apply. The optional `min_significance` adds a cut
+on the combined group significance.
+
+```json
+{
+  "map_matcher": {"matcher_type": "multi_array", "min_arrays": 2},
+  "transient_selection": {
+    "mode": "direct",
+    "min_significance": 8.0,
+    "mapcat_catalog": "default",
+    "queue_historical_extraction": true
+  }
+}
+```
+
+The output records an automatic decision, keeps one original discovery flux
+measurement per MapCat map, attaches its cutout when available, and enables
+monitoring for the new source. The same discovery maps and source position
+identify the candidate on a repeat run. Omit `transient_selection` to leave
+automatic promotion disabled. Direct promotion requires the integrated
+PostgreSQL or TimescaleDB backend.
+
+When `queue_historical_extraction` is enabled, run the historical worker against
+the same database and use the same `mapcat_catalog`. The worker backfills maps
+with registered filtered products and skips the existing discovery measurements.
+The worker runs separately from TRP.
