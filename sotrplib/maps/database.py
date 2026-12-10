@@ -124,6 +124,14 @@ class MapCatDatabaseReader(ABC):
     ) -> ProcessableMap:
         """Build a processing input from an instance of this reader's record_type."""
 
+    def build_map_from_record(
+        self, row: DepthOneMap | DepthOneCoadd, *, tube_slots: Sequence[str] = ()
+    ) -> ProcessableMap:
+        """Create a map input without reading files or changing processing status."""
+        item = self._build_map(row, tube_slots=tube_slots)
+        item.mapcat_id = row.map_id if isinstance(row, DepthOneMap) else row.coadd_id
+        return item
+
     def map_list(self) -> list[ProcessableMap]:
         if self._map_list is not None:
             return self._map_list
@@ -186,8 +194,7 @@ class MapCatDatabaseReader(ABC):
                 if isinstance(row, DepthOneCoadd)
                 else ()
             )
-            item = self._build_map(row, tube_slots=tube_slots)
-            item.mapcat_id = map_id
+            item = self.build_map_from_record(row, tube_slots=tube_slots)
             item._parent_database = mapcat_settings.database_name
             item.pointing_model = None
             if isinstance(row, DepthOneMap) and not self.rerun_pointing_model:
@@ -250,7 +257,11 @@ class RhoKappaMapReader(MapCatDatabaseReader):
         return RhoAndKappaMap(
             rho_filename=mapcat_settings.depth_one_parent / result.rho_path,
             kappa_filename=mapcat_settings.depth_one_parent / result.kappa_path,
-            time_filename=mapcat_settings.depth_one_parent / result.mean_time_path,
+            time_filename=(
+                mapcat_settings.depth_one_parent / result.mean_time_path
+                if result.mean_time_path is not None
+                else None
+            ),
             start_time=Time(result.start_time),
             end_time=Time(result.stop_time),
             sky_box=self.sky_box,

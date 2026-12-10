@@ -11,7 +11,7 @@ from pixell import reproject
 from pydantic import UUID7, BaseModel, Field, PrivateAttr
 from structlog.types import FilteringBoundLogger
 
-from sotrplib.maps.core import ProcessableMap
+from sotrplib.maps.core import MapCatMapType, ProcessableMap
 
 
 class BaseSource(BaseModel):
@@ -135,6 +135,7 @@ class MeasuredSource(RegisteredSource):
     map_id: UUID | None = None
     "mapcat identifier of the map that gave this measurement (the map_id of "
     "a depth-1 map or the coadd_id of a coadd). None if the map is not in mapcat."
+    map_type: MapCatMapType | None = None
     map_name: str | None = None
     "Label of the map that gave this measurement (ProcessableMap.map_name)."
 
@@ -170,10 +171,11 @@ class MeasuredSource(RegisteredSource):
 
     def set_map(self, input_map: ProcessableMap) -> "MeasuredSource":
         """
-        Record the map that gave this measurement: set map_id and map_name.
+        Record the map ID, type, and name for this measurement.
         Returns the source.
         """
         self.map_id = input_map.mapcat_id
+        self.map_type = input_map.map_type
         try:
             self.map_name = input_map.map_name
         except (AttributeError, TypeError):

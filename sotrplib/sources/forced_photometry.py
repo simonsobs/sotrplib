@@ -519,6 +519,8 @@ def gaussian_fit(
     poor_weights: PoorWeightsCriteria | None = None,
     log: FilteringBoundLogger | None = None,
     debug: bool = False,
+    *,
+    show_progress: bool = True,
 ) -> list[MeasuredSource]:
     """
     Fit 2D Gaussian models to a list of registered sources on a map using lmfit.
@@ -610,6 +612,7 @@ def gaussian_fit(
     for i in tqdm(
         range(len(source_list)),
         desc="Cutting thumbnails and fitting sources w 2D Gaussian (lmfit)",
+        disable=not show_progress,
     ):
         source = source_list[i]
 

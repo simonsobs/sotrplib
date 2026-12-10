@@ -5,11 +5,11 @@ sotrplib is a Python library for time-domain analysis of SO maps. Its classes
 and functions read FITS maps and apply pre- and post-processing. They also do
 forced photometry and a blind search for point sources, and write the results.
 
-The package also installs two commands that use the library to run pipelines
-from a JSON config:
+The package installs three commands:
 
-- `sotrp`: runs the time-resolved pipeline on maps.
+- `sotrp`: runs the time-resolved pipeline on maps from a JSON config.
 - `sotrp-coadd`: makes coadds of depth-1 maps and registers them in mapcat.
+- `sotrp-historical-extract`: processes queued historical forced-photometry runs.
 
 The `scripts/` directory has scripts that are not installed. Some scripts
 write configs and SLURM jobs for the commands. Other scripts use the library
@@ -34,8 +34,9 @@ source .venv/bin/activate
 uv pip install .
 ```
 
-For a coordinated checkout before LightcurveDB 0.2 reaches your package index,
-install both repositories from the SOTRPLib directory in one command.
+To use unreleased LightcurveDB features such as historical extraction, use a
+matching local LightcurveDB checkout. From the SOTRPLib directory, install both
+repositories together.
 
 ```console
 uv pip install -e '../lightcurvedb[map-tools,source-tools]' -e .
@@ -193,6 +194,59 @@ lightcurvedb), use `CrossMatch.catalog_idx`. Do not use
   catalog (for example, a socat UUID).
 - `source_id` can be a name (for example, "Ceres" for a solar-system
   object). It is not always unique.
+
+### Historical forced photometry
+
+Install the matching LightcurveDB checkout with historical extraction support
+using the coordinated checkout command in [Install](#install). Run the worker
+on a host with direct access to the same PostgreSQL or TimescaleDB instance as
+LightServe and read access to the filtered depth-one FITS products. Set the
+`LIGHTCURVEDB_*` connection variables and `MAPCAT_DEPTH_ONE_PARENT` on that host.
+Use a persistent run directory shared by all worker instances.
+
+```sh
+sotrp-historical-extract --run-root /path/to/runs --poll-seconds 30
+```
+
+The worker polls for extractions queued during novel-source review. To process one
+queued run, omit `--poll-seconds` and optionally specify `--extraction-id RUN_UUID`.
+The run directory records the source, the cutoff, and selected MapCat IDs in
+`manifest.json`. Each attempt writes an `outcomes-*.jsonl` report. The worker
+skips maps with usable flux already recorded for that source, catalog, and
+photometry product. A reviewed blind detection with only a map ID counts toward
+the `default` catalog and `forced` product.
+
+After resolving any file or database errors, requeue the failed run with
+`POST /historical-extractions/RUN_UUID/retry` in LightServe. To retry directly
+from the worker CLI, use `--extraction-id RUN_UUID --retry` with the same run
+directory and worker settings. Once written, the manifest's map list is reused
+on retry.
+
+If an abrupt worker exit leaves a run in `running`, verify that the original
+worker process has terminated. Connect to the worker's database with `psql`,
+replace `RUN_UUID`, and compare and update the run using its observed timestamp.
+
+```sql
+\set run_id 'RUN_UUID'
+SELECT updated_at AS running_updated_at
+FROM historical_extraction_runs
+WHERE extraction_id = :'run_id'::uuid AND status = 'running' \gset
+```
+
+If the lookup finds a running row, apply the status change in the same session.
+
+```sql
+UPDATE historical_extraction_runs
+SET status = 'failed',
+    last_error = 'Worker exited before finalizing the run',
+    updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 microsecond')
+WHERE extraction_id = :'run_id'::uuid AND status = 'running'
+    AND updated_at = :'running_updated_at'::timestamptz
+RETURNING extraction_id, status, updated_at;
+```
+
+Retry the run after the update returns `failed`. If either statement finds no
+row, check the run's current status before retrying.
 
 ### Run with prefect
 

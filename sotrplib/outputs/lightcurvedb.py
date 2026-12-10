@@ -7,14 +7,15 @@ from datetime import timezone
 from uuid import UUID
 
 import uuid7
-from astropy.time import Time, TimezoneInfo
+from astropy.time import Time
 from lightcurvedb.config import Settings as LightcurveDBSettings
 from lightcurvedb.models.cutout import Cutout
 from lightcurvedb.models.exceptions import (
     InstrumentNotFoundException,
     SourceNotFoundException,
 )
-from lightcurvedb.models.flux import FluxMeasurement
+from lightcurvedb.models.flags import PhotometryAssignment
+from lightcurvedb.models.flux import FluxMeasurement, MeasurementMetadata
 from lightcurvedb.models.instrument import Instrument
 from lightcurvedb.models.source import Source
 from structlog import get_logger
@@ -25,8 +26,6 @@ from sotrplib.sims.sim_sources import SimulatedSource
 from sotrplib.sources.sources import MeasuredSource
 
 from .core import SourceOutput, catalog_id
-
-UTC = TimezoneInfo(tzname="utc")
 
 
 def lightcurvedb_ra(ra_deg: float) -> float:
@@ -53,6 +52,9 @@ class LightcurveDBOutput(SourceOutput):
         telescope: str = "lat",
         instrument: str = "latr",
         log: FilteringBoundLogger | None = None,
+        *,
+        mapcat_catalog: str = "default",
+        photometry_product: str = "forced",
     ):
         self.settings = settings
         self.upsert_sources = upsert_sources
@@ -60,6 +62,8 @@ class LightcurveDBOutput(SourceOutput):
         self.telescope = telescope
         self.instrument = instrument
         self.log = log or get_logger()
+        self.mapcat_catalog = mapcat_catalog
+        self.photometry_product = photometry_product
 
     async def registered_source_ids(
         self, forced_photometry_candidates: list[MeasuredSource]
@@ -113,7 +117,7 @@ class LightcurveDBOutput(SourceOutput):
         map_time: Time | None = None,
         map_name: str | None = None,
         mapcat_id: uuid7.UUID | None = None,
-    ) -> tuple[FluxMeasurement, Cutout] | None:
+    ) -> tuple[FluxMeasurement, Cutout | None] | None:
         if not input_measurement.crossmatches:
             self.log.warning(
                 "lightcurvedb.output.skipping_source_no_crossmatch",
@@ -132,6 +136,19 @@ class LightcurveDBOutput(SourceOutput):
             )
             return None
 
+        return self.convert_measurement(
+            input_measurement, source_id, map_time=map_time, mapcat_id=mapcat_id
+        )
+
+    def convert_measurement(
+        self,
+        input_measurement: MeasuredSource,
+        source_id: UUID,
+        *,
+        map_time: Time | None = None,
+        mapcat_id: UUID | None = None,
+    ) -> tuple[FluxMeasurement, Cutout | None] | None:
+        """Convert a measurement for a known LightcurveDB source."""
         if input_measurement.frequency is None or input_measurement.array is None:
             self.log.warning(
                 "lightcurvedb.output.skipping_source_no_frequency_or_array",
@@ -144,21 +161,34 @@ class LightcurveDBOutput(SourceOutput):
 
         frequency = int(input_measurement.frequency.to_value("GHz"))
         module = input_measurement.array
+        metadata = {"map_id": input_measurement.map_id or mapcat_id}
+        if input_measurement.flags:
+            metadata["flags"] = input_measurement.flags
+        if metadata["map_id"] is not None and input_measurement.map_type is not None:
+            metadata.update(
+                map_type=input_measurement.map_type,
+                mapcat_catalog=self.mapcat_catalog,
+                photometry_product=self.photometry_product,
+            )
+            if input_measurement.fit_failed or input_measurement.flux is None:
+                metadata["photometry_failure"] = (
+                    input_measurement.fit_failure_reason or "No usable flux"
+                )
+        observation_time = input_measurement.observation_mean_time
+        if observation_time is None:
+            observation_time = map_time
+        time = (
+            observation_time.to_datetime(timezone=timezone.utc)
+            if observation_time is not None
+            else None
+        )
 
         fm = FluxMeasurement(
             measurement_id=input_measurement.measurement_id,
             frequency=frequency,
             module=module,
             source_id=source_id,
-            time=(
-                input_measurement.observation_mean_time.to_datetime(timezone=UTC)
-                if input_measurement.observation_mean_time is not None
-                else (
-                    map_time.to_datetime(timezone=timezone.utc)
-                    if map_time is not None
-                    else None
-                )
-            ),
+            time=time,
             ra=lightcurvedb_ra(input_measurement.ra.to_value("deg")),
             dec=input_measurement.dec.to_value("deg"),
             ra_uncertainty=(
@@ -181,31 +211,21 @@ class LightcurveDBOutput(SourceOutput):
                 if input_measurement.err_flux is not None
                 else 0.0
             ),
-            extra={
-                "map_id": (
-                    input_measurement.map_id
-                    if input_measurement.map_id is not None
-                    else mapcat_id
-                ),
-            },
+            extra=MeasurementMetadata(**metadata),
         )
 
         cutout = (
             Cutout(
                 data=input_measurement.thumbnail.tolist(),
-                time=(
-                    input_measurement.observation_mean_time.to_datetime(timezone=UTC)
-                    if input_measurement.observation_mean_time is not None
-                    else (
-                        map_time.to_datetime(timezone=timezone.utc)
-                        if map_time is not None
-                        else None
-                    )
-                ),
+                time=time,
                 units=(
-                    input_measurement.flux.unit.to_string()
-                    if input_measurement.flux is not None
-                    else "Jy"
+                    input_measurement.thumbnail_unit.to_string()
+                    if input_measurement.thumbnail_unit is not None
+                    else (
+                        input_measurement.flux.unit.to_string()
+                        if input_measurement.flux is not None
+                        else "Jy"
+                    )
                 ),
                 frequency=frequency,
                 module=module,
@@ -224,7 +244,7 @@ class LightcurveDBOutput(SourceOutput):
         map_time: Time | None = None,
         map_name: str | None = None,
         mapcat_id: uuid7.UUID | None = None,
-    ) -> tuple[list[FluxMeasurement], list[Cutout]]:
+    ) -> tuple[list[FluxMeasurement], list[Cutout | None]]:
         flux_measurements = []
         cutouts = []
 
@@ -243,7 +263,7 @@ class LightcurveDBOutput(SourceOutput):
 
         return flux_measurements, cutouts
 
-    async def _create_missing_instruments(
+    async def create_missing_instruments(
         self, backend, flux_measurements: list[FluxMeasurement]
     ) -> None:
         """
@@ -257,14 +277,16 @@ class LightcurveDBOutput(SourceOutput):
             try:
                 await backend.instruments.get(frequency=frequency, module=module)
             except InstrumentNotFoundException:
-                await backend.instruments.create(
-                    Instrument(
-                        frequency=frequency,
-                        module=module,
-                        telescope=self.telescope,
-                        instrument=self.instrument,
-                        details={"created_by": "sotrplib"},
-                    )
+                await backend.instruments.create_batch(
+                    [
+                        Instrument(
+                            frequency=frequency,
+                            module=module,
+                            telescope=self.telescope,
+                            instrument=self.instrument,
+                            details={"created_by": "sotrplib"},
+                        )
+                    ]
                 )
                 await self.log.ainfo(
                     "lightcurvedb.output.created_instrument",
@@ -275,28 +297,47 @@ class LightcurveDBOutput(SourceOutput):
     async def _upload_sources(
         self,
         flux_measurements: list[FluxMeasurement],
-        cutouts: list[Cutout],
+        cutouts: list[Cutout | None],
     ) -> int:
         async with self.settings.backend as backend:
             if self.create_instruments:
-                await self._create_missing_instruments(backend, flux_measurements)
-            # create_batch() doesn't return the created IDs (neither the
-            # postgres nor the parquet backend implementation does, despite
-            # _upload_sources previously assuming otherwise) -- use each
-            # FluxMeasurement's own measurement_id (client-generated above)
-            # to link its cutout instead of relying on a return value.
-            await backend.fluxes.create_batch(flux_measurements)
-            processed_cutouts = [
-                Cutout(
-                    measurement_id=fm.measurement_id,
-                    **cutout.model_dump(exclude={"measurement_id"}),
-                )
-                for fm, cutout in zip(flux_measurements, cutouts)
-                if cutout is not None
-            ]
-            await backend.cutouts.create_batch(processed_cutouts)
+                await self.create_missing_instruments(backend, flux_measurements)
 
-        return len(flux_measurements)
+            create_for_map = getattr(backend.fluxes, "create_for_map", None)
+            batch_fluxes = []
+            batch_cutouts = []
+            written = 0
+            for fm, cutout in zip(flux_measurements, cutouts, strict=True):
+                if (
+                    create_for_map is not None
+                    and fm.assignment == PhotometryAssignment.FORCED
+                    and fm.map_photometry_key is not None
+                ):
+                    failure = getattr(fm.extra, "photometry_failure", None)
+                    if failure is not None:
+                        self.log.warning(
+                            "lightcurvedb.output.skipping_failed_map_photometry",
+                            source_id=str(fm.source_id),
+                            **fm.map_photometry_key.model_dump(mode="json"),
+                            reason=failure,
+                        )
+                        continue
+                    await create_for_map(fm, cutout=cutout)
+                    written += 1
+                    continue
+
+                batch_fluxes.append(fm)
+                if cutout is not None:
+                    batch_cutouts.append(
+                        cutout.model_copy(update={"measurement_id": fm.measurement_id})
+                    )
+
+            if batch_fluxes:
+                await backend.fluxes.create_batch(batch_fluxes)
+            if batch_cutouts:
+                await backend.cutouts.create_batch(batch_cutouts)
+
+        return written + len(batch_fluxes)
 
     async def _flux_upload_flow(
         self,
