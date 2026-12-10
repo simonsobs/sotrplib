@@ -85,3 +85,29 @@ def test_map_without_bunit_keeps_configured_units(tmp_path):
     )
     m.build()
     assert m.flux_units == u.Jy
+
+
+def test_filtered_output_preserves_mask_and_flux_units(tmp_path):
+    shape, wcs = enmap.geometry(pos=np.deg2rad([[-1, -1], [1, 1]]), res=np.deg2rad(0.5))
+    source = RhoAndKappaMap(
+        rho_filename=None,
+        kappa_filename=None,
+        start_time=START,
+        end_time=END,
+        frequency="f090",
+        array="i1",
+        flux_units=u.mJy,
+        mask=enmap.ones(shape, wcs),
+    )
+    source.rho = enmap.ones(shape, wcs) * 2
+    source.kappa = enmap.ones(shape, wcs) * 4
+    source.mask[0, 0] = 0
+    paths = MapOutputSerializer(
+        directory=tmp_path, field_ids=["rho", "kappa"], stage="filtered"
+    ).output(input_map=source)
+
+    for field, value, bunit in (("rho", 2, "mJy-1"), ("kappa", 4, "mJy-2")):
+        saved = enmap.read_map(str(paths[field]))
+        assert saved[0, 0] == 0
+        assert saved[1, 1] == getattr(source, field)[0, 0] == value
+        assert fits.getheader(paths[field])["BUNIT"] == bunit

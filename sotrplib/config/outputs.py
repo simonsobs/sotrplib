@@ -48,10 +48,12 @@ class MapOutputConfig(OutputConfig):
     output_type: Literal["maps"] = "maps"
     directory: Path
     fields: list[str]
+    stage: Literal["filtered", "processed"] = "processed"
+    "Save filtered rho/kappa before finalization, or final products after processing."
 
     def to_output(self, log: FilteringBoundLogger | None = None) -> MapOutputSerializer:
         return MapOutputSerializer(
-            directory=self.directory, field_ids=self.fields, log=log
+            directory=self.directory, field_ids=self.fields, log=log, stage=self.stage
         )
 
 

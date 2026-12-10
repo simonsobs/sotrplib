@@ -16,6 +16,7 @@ from lightcurvedb.models.pointing import (
     PolynomialPointingModel,
 )
 
+from sotrplib.config.sifter import DefaultSifterConfig
 from sotrplib.flags import FlagDefinition, MapFlag, Severity
 from sotrplib.handlers.basic import PipelineRunner
 from sotrplib.maps.pointing import ConstantPointingOffset
@@ -431,8 +432,10 @@ def test_find_sources_blind(
     assert len(res.transient_candidates) == 0
 
 
+@pytest.mark.parametrize("crossmatch_external", [True, False])
 def test_default_sifter(
     map_with_sources: tuple[SimulatedMap, list[RegisteredSource]],
+    crossmatch_external: bool,
 ):
     """
     Tests that we can find a set of sources that we just injected with
@@ -447,7 +450,10 @@ def test_default_sifter(
     assert len(found_sources) == len(sources)
 
     # Check we can sift them out!
-    sifter = DefaultSifter()
+    sifter = DefaultSifterConfig(
+        crossmatch_with_gaia=crossmatch_external,
+        crossmatch_with_million_quasar=crossmatch_external,
+    ).to_sifter()
     res = sifter.sift(
         sources=found_sources,
         input_map=new_map,
