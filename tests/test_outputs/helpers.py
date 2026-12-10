@@ -10,7 +10,7 @@ from sotrplib.sources.sources import CrossMatch, MeasuredSource
 
 
 def make_candidate(
-    socat_id: uuid.UUID, flux_mjy: float, with_thumbnail: bool
+    source_id: uuid.UUID, flux_mjy: float, with_thumbnail: bool
 ) -> MeasuredSource:
     return MeasuredSource(
         source_id="TestSource",
@@ -27,7 +27,7 @@ def make_candidate(
         crossmatches=[
             CrossMatch(
                 source_id="TestSource",
-                catalog_idx=socat_id,
+                catalog_idx=source_id,
                 catalog_name="socat",
                 ra=10.1 * u.deg,
                 dec=5.1 * u.deg,

@@ -6,6 +6,7 @@ import json
 import pickle
 from abc import ABC, abstractmethod
 from pathlib import Path
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import matplotlib.pyplot as plt
 from astropy import units as u
@@ -19,7 +20,24 @@ from sotrplib.maps.core import ProcessableMap
 from sotrplib.sifter.core import SifterResult
 from sotrplib.sifter.map_matching import MapMatchSummary
 from sotrplib.sims.sim_sources import SimulatedSource
-from sotrplib.sources.sources import MeasuredSource
+from sotrplib.sources.sources import CrossMatch, MeasuredSource
+
+
+def catalog_id(match: CrossMatch) -> UUID:
+    """Preserve catalog UUIDs and namespace other stable catalog keys."""
+    key = match.catalog_idx if match.catalog_idx is not None else match.source_id
+    try:
+        return UUID(str(key))
+    except ValueError as error:
+        if match.catalog_name == "socat":
+            raise ValueError(f"SOCat source {key!r} requires a UUID") from error
+        if match.catalog_idx is None:
+            raise ValueError(
+                f"Catalog source {key!r} requires a catalog_idx"
+            ) from error
+
+        catalog_namespace = uuid5(NAMESPACE_URL, f"sotrplib:{match.catalog_name}")
+        return uuid5(catalog_namespace, str(key))
 
 
 def _filename_label(map_name: str | None, mapcat_id: UUID7 | None) -> str:

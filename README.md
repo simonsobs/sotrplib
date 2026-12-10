@@ -158,10 +158,25 @@ There is no default output. Set the outputs in the config:
   `json`, `cutout`, `parquet`, `lightcurvedb` and `lightserve`.
 - `map_outputs`: the map fields as FITS files.
 
-For upload through `lightcurvefiller`, use catalog UUIDs. The `parquet`
-output writes the same UUID in the source, lightcurve and cutout files.
-A batch that also contains named identifiers from another catalog uses
-text for the source IDs in all three files.
+For upload through `lightcurvefiller`, the `parquet` output writes catalog
+matches to `*_sources.parquet` and observations to `*_lightcurves.parquet`.
+Available thumbnails in `*_cutouts.parquet` use the same source UUID,
+measurement UUID and assignment as their flux. The assignment codes are
+0 for forced photometry, 1 for a blind detection awaiting crossmatch,
+2 for a catalog-matched blind detection (including a flare), and 3 for
+noise when `output_noise_candidates` is enabled.
+
+SOCat and LightcurveDB share the same source UUID. The database, HTTP and
+Parquet outputs preserve that UUID on flux measurements and cutouts. External
+catalogs with string or integer keys supply them in `catalog_idx` to receive
+stable UUIDs scoped to that catalog. Display names are stored separately.
+For solar-system objects the measured coordinates
+stay on the observations, and the source has no fixed position.
+Unmatched detections use their source UUID when available, then the map
+matcher's group UUID, then their measurement UUID. LightcurveFiller derives
+candidate registration information from their flux rows.
+Each noise detection uses its measurement UUID as its source UUID. If it
+had a catalog match, the flux retains that UUID in `extra.catalog_source_id`.
 
 The code for the outputs is in `sotrplib/outputs/`. The `pickle` output
 (`PickleSerializer`) writes dictionaries of lists of `MeasuredSource`

@@ -24,7 +24,7 @@ from sotrplib.sifter.core import SifterResult
 from sotrplib.sims.sim_sources import SimulatedSource
 from sotrplib.sources.sources import MeasuredSource
 
-from .core import SourceOutput
+from .core import SourceOutput, catalog_id
 
 UTC = TimezoneInfo(tzname="utc")
 
@@ -61,47 +61,11 @@ class LightcurveDBOutput(SourceOutput):
         self.instrument = instrument
         self.log = log or get_logger()
 
-    async def _lookup_or_create_source_id(
-        self,
-        backend,
-        socat_id: UUID,
-        name: str,
-        ra: float,
-        dec: float,
-    ) -> UUID | None:
-        """
-        Resolve the catalog UUID or its external alias. New sources retain
-        their catalog UUID when copied into another LightcurveDB deployment.
-        """
-        try:
-            existing = await backend.sources.get_by_socat_id(socat_id)
-            return existing.source_id
-        except SourceNotFoundException:
-            if not self.upsert_sources:
-                return None
-
-            source_id = await backend.sources.create(
-                source=Source(
-                    source_id=socat_id,
-                    name=name,
-                    ra=lightcurvedb_ra(ra),
-                    dec=dec,
-                    variable=False,
-                    extra=None,
-                )
-            )
-
-            await self.log.ainfo(
-                "lightcurvedb.output.upserted_source",
-                socat_id=socat_id,
-                source_id=str(source_id),
-            )
-            return source_id
-
-    async def _extract_and_upsert_sources(
+    async def registered_source_ids(
         self, forced_photometry_candidates: list[MeasuredSource]
-    ) -> dict[UUID, UUID]:
-        source_translations: dict[UUID, UUID] = {}
+    ) -> set[UUID]:
+        """Find registered catalog UUIDs and optionally create missing sources."""
+        registered = set()
 
         async with self.settings.backend as backend:
             for source in forced_photometry_candidates:
@@ -113,28 +77,39 @@ class LightcurveDBOutput(SourceOutput):
                     )
                     continue
 
-                socat_id = source.crossmatches[0].catalog_idx
-
-                if socat_id is None or socat_id in source_translations:
+                match = source.crossmatches[0]
+                source_id = catalog_id(match)
+                if source_id in registered:
                     continue
 
-                source_id = await self._lookup_or_create_source_id(
-                    backend,
-                    socat_id,
-                    str(source.crossmatches[0].source_id),
-                    source.ra.to_value("deg"),
-                    source.dec.to_value("deg"),
-                )
+                try:
+                    await backend.sources.get(source_id)
+                except SourceNotFoundException:
+                    if not self.upsert_sources:
+                        continue
 
-                if source_id is not None:
-                    source_translations[socat_id] = source_id
+                    moving = (match.source_type or source.source_type) == "sso"
+                    await backend.sources.create(
+                        Source(
+                            source_id=source_id,
+                            name=str(match.source_id),
+                            ra=None
+                            if moving
+                            else lightcurvedb_ra(source.ra.to_value("deg")),
+                            dec=None if moving else source.dec.to_value("deg"),
+                        )
+                    )
+                    await self.log.ainfo(
+                        "lightcurvedb.output.upserted_source", source_id=str(source_id)
+                    )
 
-        return source_translations
+                registered.add(source_id)
+        return registered
 
     def _convert_internal_to_lightcurvedb_source(
         self,
         input_measurement: MeasuredSource,
-        socat_to_internal: dict[UUID, UUID],
+        registered_ids: set[UUID],
         map_time: Time | None = None,
         map_name: str | None = None,
         mapcat_id: uuid7.UUID | None = None,
@@ -147,12 +122,11 @@ class LightcurveDBOutput(SourceOutput):
             )
             return None
 
-        source_id = socat_to_internal.get(input_measurement.crossmatches[0].catalog_idx)
-
-        if source_id is None:
+        source_id = catalog_id(input_measurement.crossmatches[0])
+        if source_id not in registered_ids:
             self.log.warning(
                 "lightcurvedb.output.skipping_source_not_registered",
-                socat_id=input_measurement.crossmatches[0].catalog_idx,
+                source_id=str(source_id),
                 ra=input_measurement.ra.to_value("deg"),
                 dec=input_measurement.dec.to_value("deg"),
             )
@@ -246,7 +220,7 @@ class LightcurveDBOutput(SourceOutput):
     def _convert_all_sources(
         self,
         sources: list[MeasuredSource],
-        socat_to_internal: dict[UUID, UUID],
+        registered_ids: set[UUID],
         map_time: Time | None = None,
         map_name: str | None = None,
         mapcat_id: uuid7.UUID | None = None,
@@ -257,7 +231,7 @@ class LightcurveDBOutput(SourceOutput):
         for source in sources:
             result = self._convert_internal_to_lightcurvedb_source(
                 source,
-                socat_to_internal,
+                registered_ids,
                 map_time,
                 map_name=map_name,
                 mapcat_id=mapcat_id,
@@ -331,12 +305,10 @@ class LightcurveDBOutput(SourceOutput):
         map_name: str | None = None,
         mapcat_id: uuid7.UUID | None = None,
     ):
-        socat_to_internal = await self._extract_and_upsert_sources(
-            forced_photometry_candidates=forced_photometry_candidates
-        )
+        registered_ids = await self.registered_source_ids(forced_photometry_candidates)
         flux_measurements, cutouts = self._convert_all_sources(
             sources=forced_photometry_candidates,
-            socat_to_internal=socat_to_internal,
+            registered_ids=registered_ids,
             map_time=map_time,
             map_name=map_name,
             mapcat_id=mapcat_id,

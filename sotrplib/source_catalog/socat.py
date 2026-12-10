@@ -3,6 +3,7 @@ Use a SOCat database as a source catalog.
 """
 
 from typing import Literal
+from uuid import UUID
 
 import numpy as np
 import structlog
@@ -58,11 +59,34 @@ class SOCat(SourceCatalog):
         self.catalog = SOCatClientSettings().client
 
     def add_sources(self, sources: list[RegisteredSource], monitored: bool = True):
+        """Add fixed catalog entries, retaining an existing source UUID."""
         for source in sources:
+            match = next(
+                (m for m in source.crossmatches or () if m.catalog_name == "socat"),
+                None,
+            )
+            name = source.source_id
+            if match is not None:
+                key = (
+                    match.catalog_idx
+                    if match.catalog_idx is not None
+                    else match.source_id
+                )
+                source_id = UUID(str(key))
+                name = match.source_id
+            else:
+                try:
+                    source_id = UUID(str(source.source_id))
+                except ValueError:
+                    source_id = None
+
             self.catalog.create_source(
+                source_id=source_id,
                 position=SkyCoord(source.ra, source.dec),
                 flux=source.flux,
-                name=source.source_id,
+                name=str(name)
+                if name is not None and str(name) != str(source_id)
+                else None,
                 flags={"monitored": monitored},
             )
 

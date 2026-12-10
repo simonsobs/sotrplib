@@ -9,19 +9,13 @@ from sotrplib.sifter.core import SifterResult
 from .helpers import make_candidate
 
 
-def test_native_and_external_ids_upload_to_the_same_source(monkeypatch):
-    source_id, alias = uuid4(), uuid4()
+def test_uploads_only_registered_source_ids(monkeypatch):
+    source_id, unknown = uuid4(), uuid4()
     uploads = []
 
     def handle_request(request):
         if request.method == "GET" and request.url.path == "/sources/":
-            return httpx.Response(
-                200,
-                json=[
-                    {"source_id": str(source_id), "socat_id": str(alias)},
-                    {"source_id": str(uuid4()), "socat_id": str(source_id)},
-                ],
-            )
+            return httpx.Response(200, json=[{"source_id": str(source_id)}])
         assert request.method == "PUT" and request.url.path == "/observations/"
         uploads.append(json.loads(request.content))
         return httpx.Response(201)
@@ -34,13 +28,12 @@ def test_native_and_external_ids_upload_to_the_same_source(monkeypatch):
         output.output(
             [
                 make_candidate(key, 42, with_thumbnail=True)
-                for key in (source_id, alias)
+                for key in (source_id, unknown)
             ],
             SifterResult([], [], []),
             "map",
         )
 
-    assert len(uploads) == 2
-    for observation in uploads:
-        assert observation["flux_measurement"]["source_id"] == str(source_id)
-        assert observation["cutout"]["source_id"] == str(source_id)
+    (observation,) = uploads
+    assert observation["flux_measurement"]["source_id"] == str(source_id)
+    assert observation["cutout"]["source_id"] == str(source_id)

@@ -86,6 +86,43 @@ def test_socat_source_generator(socat_pickle):
         assert source.crossmatches[0].catalog_idx == source.source_id
 
 
+def test_add_sources_keeps_existing_uuids(tmp_path, monkeypatch):
+    from sotrplib.source_catalog.socat import SOCat
+    from sotrplib.sources.sources import CrossMatch, RegisteredSource
+
+    monkeypatch.setenv("socat_client_client_type", "db")
+    monkeypatch.setenv("LIGHTCURVEDB_BACKEND_TYPE", "sqlite")
+    monkeypatch.setenv("LIGHTCURVEDB_SQLITE_PATH", str(tmp_path / "sources.sqlite"))
+    catalog = SOCat()
+    native, matched = uuid4(), uuid4()
+    position = {"ra": 10 * u.deg, "dec": 5 * u.deg}
+    catalog.add_sources(
+        [
+            RegisteredSource(source_id=str(native), **position),
+            RegisteredSource(
+                source_id="named",
+                crossmatches=[
+                    CrossMatch(
+                        source_id="named", catalog_idx=matched, catalog_name="socat"
+                    )
+                ],
+                **position,
+            ),
+            RegisteredSource(source_id="new entry", **position),
+        ]
+    )
+
+    assert catalog.source_by_id(native).source_id == native
+    source = catalog.source_by_id(matched)
+    assert source.source_id == "named"
+    assert source.crossmatches[0].catalog_idx == matched
+    assert {s.source_id for s in catalog.get_sources_in_box()} == {
+        native,
+        "named",
+        "new entry",
+    }
+
+
 @pytest.mark.parametrize("has_start", [False, True])
 def test_native_catalog_without_complete_map_times(tmp_path, monkeypatch, has_start):
     from sotrplib.source_catalog.socat import SOCat

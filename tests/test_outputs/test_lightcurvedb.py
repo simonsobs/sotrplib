@@ -1,8 +1,5 @@
 """
-Tests for LightcurveDBOutput, in particular that a real UUID socat
-crossmatch (CrossMatch.catalog_idx) round-trips correctly -- socat's real
-source IDs are UUIDs, and lightcurvedb.models.source.Source.socat_id used
-to be typed `int`, which made this path crash on any real crossmatch.
+Tests for LightcurveDBOutput using the same source UUID as SOCat.
 
 Verification reads the parquet backend's files directly rather than
 through higher-level lightcurvedb read APIs (e.g. get_source_lightcurve),
@@ -17,8 +14,10 @@ import astropy.units as u
 import pandas as pd
 import pytest
 import uuid7
+from astropy.coordinates import ICRS
+from lightcurvedb.client.sync import StorageClient
 from lightcurvedb.config import Settings
-from lightcurvedb.models.source import Source
+from socat.client.db import Client
 
 from sotrplib.outputs.lightcurvedb import LightcurveDBOutput, lightcurvedb_ra
 from sotrplib.sifter.core import SifterResult
@@ -31,32 +30,25 @@ def lightcurvedb_settings(tmp_path):
     return Settings(backend_type="parquet", parquet_base_path=str(tmp_path))
 
 
-def _register_socat_source(settings: Settings, socat_id: uuid7.UUID) -> uuid7.UUID:
-    async def _create():
-        async with settings.backend as backend:
-            return await backend.sources.create(
-                Source(
-                    socat_id=socat_id,
-                    name="Test",
-                    ra=10.0,
-                    dec=5.0,
-                    variable=False,
-                )
-            )
-
-    return asyncio.run(_create())
+def _register_source(settings: Settings) -> uuid7.UUID:
+    with StorageClient(settings) as storage:
+        catalog = Client(storage=storage)
+        return catalog.create_source(
+            name="Test", position=ICRS(10.0 * u.deg, 5.0 * u.deg)
+        ).source_id
 
 
 def test_output_uploads_flux_measurement_with_uuid_crossmatch(
     tmp_path, lightcurvedb_settings
 ):
-    socat_id = uuid7.create()
-    lc_source_id = _register_socat_source(lightcurvedb_settings, socat_id)
+    source_id = _register_source(lightcurvedb_settings)
 
     candidates = [
-        make_candidate(lc_source_id, flux_mjy=21.0, with_thumbnail=False),
-        make_candidate(socat_id, flux_mjy=42.0, with_thumbnail=False),
+        make_candidate(source_id, flux_mjy=21.0, with_thumbnail=False),
+        make_candidate(source_id, flux_mjy=42.0, with_thumbnail=False),
     ]
+    candidates[1].crossmatches[0].catalog_idx = None
+    candidates[1].crossmatches[0].source_id = source_id
     output = LightcurveDBOutput(settings=lightcurvedb_settings, upsert_sources=False)
 
     output.output(
@@ -67,7 +59,7 @@ def test_output_uploads_flux_measurement_with_uuid_crossmatch(
         map_name="test_map",
     )
 
-    fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{lc_source_id}.parquet")
+    fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{source_id}.parquet")
     assert sorted(fluxes["flux"]) == pytest.approx([0.021, 0.042])  # mJy -> Jy
 
 
@@ -76,11 +68,10 @@ def test_output_links_cutout_to_correct_measurement(tmp_path, lightcurvedb_setti
     not any other measurement in the same batch -- this is what broke when
     create_batch()'s (nonexistent) return value was used for the linkage
     instead of each FluxMeasurement's own measurement_id."""
-    socat_id = uuid7.create()
-    lc_source_id = _register_socat_source(lightcurvedb_settings, socat_id)
+    source_id = _register_source(lightcurvedb_settings)
 
-    no_thumb = make_candidate(socat_id, flux_mjy=10.0, with_thumbnail=False)
-    with_thumb = make_candidate(socat_id, flux_mjy=20.0, with_thumbnail=True)
+    no_thumb = make_candidate(source_id, flux_mjy=10.0, with_thumbnail=False)
+    with_thumb = make_candidate(source_id, flux_mjy=20.0, with_thumbnail=True)
 
     output = LightcurveDBOutput(settings=lightcurvedb_settings, upsert_sources=False)
     output.output(
@@ -91,7 +82,7 @@ def test_output_links_cutout_to_correct_measurement(tmp_path, lightcurvedb_setti
         map_name="test_map",
     )
 
-    fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{lc_source_id}.parquet")
+    fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{source_id}.parquet")
     assert len(fluxes) == 2
 
     twenty_mjy_id = fluxes.index[
@@ -101,20 +92,20 @@ def test_output_links_cutout_to_correct_measurement(tmp_path, lightcurvedb_setti
         fluxes["flux"].apply(lambda f: f == pytest.approx(0.010))
     ][0]
 
-    cutouts = pd.read_parquet(tmp_path / "cutouts" / f"{lc_source_id}.parquet")
+    cutouts = pd.read_parquet(tmp_path / "cutouts" / f"{source_id}.parquet")
     assert len(cutouts) == 1
     assert str(cutouts.index[0]) == str(twenty_mjy_id)
     assert str(cutouts.index[0]) != str(ten_mjy_id)
 
 
+@pytest.mark.parametrize("source_type", ["star", "sso"])
 def test_output_creates_unregistered_source_when_upsert_enabled(
-    tmp_path, lightcurvedb_settings
+    tmp_path, lightcurvedb_settings, source_type
 ):
-    """A socat_id with no matching lightcurvedb source (get_by_socat_id
-    misses) should be created on the fly when upsert_sources=True, rather
-    than silently dropping the measurement."""
-    socat_id = uuid7.create()
-    candidate = make_candidate(socat_id, flux_mjy=42.0, with_thumbnail=False)
+    """A copied catalog entry keeps its UUID when upsert_sources is enabled."""
+    source_id = uuid7.create()
+    candidate = make_candidate(source_id, flux_mjy=42.0, with_thumbnail=False)
+    candidate.crossmatches[0].source_type = source_type
     output = LightcurveDBOutput(settings=lightcurvedb_settings, upsert_sources=True)
 
     output.output(
@@ -127,21 +118,23 @@ def test_output_creates_unregistered_source_when_upsert_enabled(
 
     sources = pd.read_parquet(tmp_path / "sources.parquet")
     assert len(sources) == 1
-    assert sources.index[0] == str(socat_id)
+    assert sources.index[0] == str(source_id)
+    if source_type == "sso":
+        assert sources.iloc[0][["ra", "dec"]].isna().all()
 
-    lc_source_id = sources.index[0]
-    fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{lc_source_id}.parquet")
+    fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{source_id}.parquet")
     assert len(fluxes) == 1
+    assert fluxes.iloc[0]["ra"] == pytest.approx(candidate.ra.to_value("deg"))
+    assert fluxes.iloc[0]["dec"] == pytest.approx(candidate.dec.to_value("deg"))
     assert fluxes.iloc[0]["flux"] == pytest.approx(0.042)
 
 
 def test_output_skips_unregistered_source_when_upsert_disabled(
     tmp_path, lightcurvedb_settings
 ):
-    """A socat_id with no matching lightcurvedb source (get_by_socat_id
-    misses) should be skipped, not raise, when upsert_sources=False."""
-    socat_id = uuid7.create()
-    candidate = make_candidate(socat_id, flux_mjy=42.0, with_thumbnail=False)
+    """An unregistered UUID is skipped when upsert_sources is disabled."""
+    source_id = uuid7.create()
+    candidate = make_candidate(source_id, flux_mjy=42.0, with_thumbnail=False)
     output = LightcurveDBOutput(settings=lightcurvedb_settings, upsert_sources=False)
 
     # Must not raise, even though the source was never registered.
@@ -160,13 +153,12 @@ def test_output_skips_unregistered_source_when_upsert_disabled(
 def test_output_uses_measurement_frequency_and_array(tmp_path, lightcurvedb_settings):
     """Each flux row and cutout must carry the band and the tube of its own
     measurement. Previously all rows were written as 90 GHz, module i1."""
-    socat_id = uuid7.create()
-    lc_source_id = _register_socat_source(lightcurvedb_settings, socat_id)
+    source_id = _register_source(lightcurvedb_settings)
 
-    f150_i3 = make_candidate(socat_id, flux_mjy=10.0, with_thumbnail=True)
+    f150_i3 = make_candidate(source_id, flux_mjy=10.0, with_thumbnail=True)
     f150_i3.frequency = 150.0 * u.GHz
     f150_i3.array = "i3"
-    f280_c1 = make_candidate(socat_id, flux_mjy=20.0, with_thumbnail=True)
+    f280_c1 = make_candidate(source_id, flux_mjy=20.0, with_thumbnail=True)
     f280_c1.frequency = 280.0 * u.GHz
     f280_c1.array = "c1"
 
@@ -179,14 +171,14 @@ def test_output_uses_measurement_frequency_and_array(tmp_path, lightcurvedb_sett
         map_name="test_map",
     )
 
-    fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{lc_source_id}.parquet")
+    fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{source_id}.parquet")
     by_flux = {round(row["flux"], 6): row for _, row in fluxes.iterrows()}
     assert by_flux[0.01]["frequency"] == 150
     assert by_flux[0.01]["module"] == "i3"
     assert by_flux[0.02]["frequency"] == 280
     assert by_flux[0.02]["module"] == "c1"
 
-    cutouts = pd.read_parquet(tmp_path / "cutouts" / f"{lc_source_id}.parquet")
+    cutouts = pd.read_parquet(tmp_path / "cutouts" / f"{source_id}.parquet")
     assert sorted(zip(cutouts["frequency"], cutouts["module"])) == [
         (150, "i3"),
         (280, "c1"),
@@ -196,11 +188,10 @@ def test_output_uses_measurement_frequency_and_array(tmp_path, lightcurvedb_sett
 def test_output_skips_measurement_without_array(tmp_path, lightcurvedb_settings):
     """A measurement with no array (or no frequency) is skipped. The output
     must not write a guessed band or tube."""
-    socat_id = uuid7.create()
-    lc_source_id = _register_socat_source(lightcurvedb_settings, socat_id)
+    source_id = _register_source(lightcurvedb_settings)
 
-    good = make_candidate(socat_id, flux_mjy=10.0, with_thumbnail=False)
-    no_array = make_candidate(socat_id, flux_mjy=20.0, with_thumbnail=False)
+    good = make_candidate(source_id, flux_mjy=10.0, with_thumbnail=False)
+    no_array = make_candidate(source_id, flux_mjy=20.0, with_thumbnail=False)
     no_array.array = None
 
     output = LightcurveDBOutput(settings=lightcurvedb_settings, upsert_sources=False)
@@ -212,7 +203,7 @@ def test_output_skips_measurement_without_array(tmp_path, lightcurvedb_settings)
         map_name="test_map",
     )
 
-    fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{lc_source_id}.parquet")
+    fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{source_id}.parquet")
     assert len(fluxes) == 1
     assert fluxes.iloc[0]["flux"] == pytest.approx(0.010)
 
@@ -220,8 +211,8 @@ def test_output_skips_measurement_without_array(tmp_path, lightcurvedb_settings)
 def test_output_wraps_ra_to_lightcurvedb_range(tmp_path, lightcurvedb_settings):
     """lightcurvedb keeps RA in [-180, 180). A source and a measurement at
     RA 351.9 deg must be written at -8.1 deg."""
-    socat_id = uuid7.create()
-    candidate = make_candidate(socat_id, flux_mjy=42.0, with_thumbnail=False)
+    source_id = uuid7.create()
+    candidate = make_candidate(source_id, flux_mjy=42.0, with_thumbnail=False)
     candidate.ra = 351.9 * u.deg
     output = LightcurveDBOutput(settings=lightcurvedb_settings, upsert_sources=True)
 
@@ -257,15 +248,14 @@ def _instruments(settings: Settings) -> set[tuple[int, str]]:
 def test_output_creates_missing_instruments(tmp_path, lightcurvedb_settings):
     """Each flux row refers to an instrument (frequency, module). The output
     creates the instruments that are not registered, one time each."""
-    socat_id = uuid7.create()
-    _register_socat_source(lightcurvedb_settings, socat_id)
+    source_id = _register_source(lightcurvedb_settings)
     candidates = []
     for flux, band, array in [
         (10.0, 150.0, "i6"),
         (20.0, 220.0, "i5"),
         (30.0, 150.0, "i6"),
     ]:
-        candidate = make_candidate(socat_id, flux_mjy=flux, with_thumbnail=False)
+        candidate = make_candidate(source_id, flux_mjy=flux, with_thumbnail=False)
         candidate.frequency = band * u.GHz
         candidate.array = array
         candidates.append(candidate)
@@ -286,9 +276,8 @@ def test_output_creates_missing_instruments(tmp_path, lightcurvedb_settings):
 def test_output_does_not_create_instruments_when_disabled(
     tmp_path, lightcurvedb_settings
 ):
-    socat_id = uuid7.create()
-    _register_socat_source(lightcurvedb_settings, socat_id)
-    candidate = make_candidate(socat_id, flux_mjy=10.0, with_thumbnail=False)
+    source_id = _register_source(lightcurvedb_settings)
+    candidate = make_candidate(source_id, flux_mjy=10.0, with_thumbnail=False)
     output = LightcurveDBOutput(
         settings=lightcurvedb_settings, upsert_sources=False, create_instruments=False
     )

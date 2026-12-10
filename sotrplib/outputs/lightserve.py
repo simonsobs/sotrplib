@@ -15,7 +15,7 @@ from sotrplib.sifter.core import SifterResult
 from sotrplib.sims.sim_sources import SimulatedSource
 from sotrplib.sources.sources import MeasuredSource
 
-from .core import SourceOutput
+from .core import SourceOutput, catalog_id
 
 UTC = TimezoneInfo(tzname="utc")
 
@@ -62,16 +62,7 @@ class LightServeOutput(SourceOutput):
         successful_uploads = 0
         total_uploads = 0
 
-        source_translations = client.get("/sources/").json()
-        socat_to_internal = {
-            st["socat_id"]: st["source_id"]
-            for st in source_translations
-            if st.get("socat_id") is not None
-        }
-        # A native source UUID takes precedence over another row's external alias.
-        socat_to_internal.update(
-            (st["source_id"], st["source_id"]) for st in source_translations
-        )
+        registered_ids = {row["source_id"] for row in client.get("/sources/").json()}
 
         for source in forced_photometry_candidates + sifter_result.source_candidates:
             if not source.crossmatches:
@@ -90,12 +81,11 @@ class LightServeOutput(SourceOutput):
                 )
                 continue
 
-            catalog_id = source.crossmatches[0].catalog_idx
-            source_id = socat_to_internal.get(str(catalog_id))
-            if source_id is None:
+            source_id = catalog_id(source.crossmatches[0])
+            if str(source_id) not in registered_ids:
                 self.log.warning(
                     "lightserve.output.skipping_source_not_registered",
-                    catalog_id=catalog_id,
+                    source_id=str(source_id),
                 )
                 continue
             fm = FluxMeasurement(

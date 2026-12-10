@@ -4,7 +4,6 @@ ingested into lightcurvedb by an external process.
 """
 
 import datetime
-import itertools
 from collections.abc import Iterable
 from pathlib import Path
 from uuid import UUID
@@ -12,30 +11,35 @@ from uuid import UUID
 import numpy as np
 import pandas as pd
 from astropy.time import TimezoneInfo
+from lightcurvedb.models import PhotometryAssignment
 from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 from uuid7 import UUID as UUID7
 
 from sotrplib.sifter.core import SifterResult
 from sotrplib.sims.sim_sources import SimulatedSource
-from sotrplib.sources.sources import CrossMatch, MeasuredSource
+from sotrplib.sources.sources import MeasuredSource
 
-from .core import SourceOutput
+from .core import SourceOutput, catalog_id
 
 UTC = TimezoneInfo(tzname="utc")
 
 
-def catalog_id(match: CrossMatch):
-    """Use the catalog UUID for SOCat entries and preserve other catalogs' IDs."""
-    if match.catalog_name == "socat" and match.catalog_idx is not None:
-        return UUID(str(match.catalog_idx))
-    return match.source_id
-
-
-def measurement_source_id(source: MeasuredSource):
-    if source.crossmatches and source.crossmatches[0].catalog_name == "socat":
+def measurement_source_id(
+    source: MeasuredSource,
+    assignment: PhotometryAssignment = PhotometryAssignment.FORCED,
+) -> UUID:
+    """Use the catalog, candidate or map-match group UUID for this observation."""
+    if assignment == PhotometryAssignment.NOISE:
+        return source.measurement_id
+    if source.crossmatches:
         return catalog_id(source.crossmatches[0])
-    return source.source_id
+    if source.source_id is not None:
+        try:
+            return UUID(str(source.source_id))
+        except ValueError:
+            pass
+    return source.group_id or source.measurement_id
 
 
 class ParquetOutput(SourceOutput):
@@ -90,18 +94,19 @@ class ParquetOutput(SourceOutput):
         output_data = {}
 
         for data in measured:
-            for match in data.crossmatches:
+            for match in data.crossmatches or ():
                 source_id = catalog_id(match)
                 if source_id in output_data:
                     continue
 
+                ra = data.ra if match.ra is None else match.ra
+                dec = data.dec if match.dec is None else match.dec
+                moving = (match.source_type or data.source_type) == "sso"
                 output_data[source_id] = {
-                    "ra": match.ra.to_value("deg"),
-                    "dec": match.dec.to_value("deg"),
+                    "ra": None if moving else ra.to_value("deg"),
+                    "dec": None if moving else dec.to_value("deg"),
                     "source_id": source_id,
-                    "name": str(match.source_id)
-                    if match.catalog_name == "socat"
-                    else match.catalog_name,
+                    "name": str(match.source_id),
                     "variable": True,
                     "extra": {
                         "source_type": data.source_type,
@@ -114,17 +119,28 @@ class ParquetOutput(SourceOutput):
         return df
 
     def create_lightcurves(
-        self, measured: Iterable[MeasuredSource], map_id: UUID7 | None
+        self,
+        measured: Iterable[MeasuredSource],
+        map_id: UUID7 | None,
+        assignments: dict[UUID, PhotometryAssignment] | None = None,
     ) -> pd.DataFrame:
         """
         Create a DataFrame of flux data from the measured sources.
         """
 
         output_data = []
+        assignments = assignments or {}
 
         for data in measured:
             if data.flux is None:
                 continue
+
+            assignment = assignments.get(
+                data.measurement_id, PhotometryAssignment.FORCED
+            )
+            extra = {"flags": data.flags} if data.flags else {}
+            if assignment == PhotometryAssignment.NOISE and data.crossmatches:
+                extra["catalog_source_id"] = str(catalog_id(data.crossmatches[0]))
 
             output_data.append(
                 {
@@ -136,7 +152,8 @@ class ParquetOutput(SourceOutput):
                     "dec_uncertainty": data.err_dec.to_value("deg")
                     if data.err_dec is not None
                     else None,
-                    "source_id": measurement_source_id(data),
+                    "source_id": measurement_source_id(data, assignment),
+                    "assignment": assignment,
                     "name": data.catalog_name,
                     "flux": data.flux.to_value("mJy"),
                     "flux_err": data.err_flux.to_value("mJy")
@@ -151,55 +168,76 @@ class ParquetOutput(SourceOutput):
                     else None,
                     "module": data.array,
                     "map_id": map_id,
-                    "extra": {"flags": data.flags} if data.flags else None,
+                    "extra": extra or None,
                 }
             )
 
         df = pd.DataFrame.from_dict(output_data, orient="columns")
+        return df.assign(assignment=pd.Series(df.get("assignment"), dtype=np.int64))
 
-        return df
+    def sifted_sources(
+        self, sifter_result: SifterResult
+    ) -> Iterable[tuple[MeasuredSource, PhotometryAssignment]]:
+        """Yield selected blind detections with their observation assignments."""
+        selected = []
+        if self.output_source_candidates:
+            selected.extend(sifter_result.source_candidates)
+        if self.output_transient_candidates:
+            selected.extend(sifter_result.transient_candidates)
+
+        for source in selected:
+            assignment = (
+                PhotometryAssignment.ASSIGNED
+                if source.crossmatches
+                else PhotometryAssignment.UNASSIGNED
+            )
+            yield source, assignment
+
+        if self.output_noise_candidates:
+            for source in sifter_result.noise_candidates:
+                yield source, PhotometryAssignment.NOISE
 
     def create_sifter_lightcurves(
         self, sifter_result: SifterResult, map_id: UUID7 | None
     ) -> pd.DataFrame:
-        """
-        Create a DataFrame of flux data from the sifter data.
-        """
-
-        to_chain = []
-
-        if self.output_source_candidates:
-            to_chain.append(sifter_result.source_candidates)
-
-        if self.output_transient_candidates:
-            to_chain.append(sifter_result.transient_candidates)
-
-        if self.output_noise_candidates:
-            to_chain.append(sifter_result.noise_candidates)
-
-        return self.create_lightcurves(itertools.chain(*to_chain), map_id)
+        """Create flux rows for the selected blind detections."""
+        detections = list(self.sifted_sources(sifter_result))
+        return self.create_lightcurves(
+            (source for source, _ in detections),
+            map_id,
+            {source.measurement_id: assignment for source, assignment in detections},
+        )
 
     def create_cutouts(
-        self, measured: list[MeasuredSource], map_id: UUID7 | None
+        self,
+        measured: list[MeasuredSource],
+        map_id: UUID7 | None,
+        assignments: dict[UUID, PhotometryAssignment] | None = None,
     ) -> pd.DataFrame:
         """
         Create a DataFrame of cutout data from the measured sources.
         """
 
         output_data = []
+        assignments = assignments or {}
 
         for data in measured:
+            if data.thumbnail is None or data.flux is None:
+                continue
+
+            assignment = assignments.get(
+                data.measurement_id, PhotometryAssignment.FORCED
+            )
             output_data.append(
                 {
-                    "source_id": measurement_source_id(data),
+                    "source_id": measurement_source_id(data, assignment),
+                    "assignment": assignment,
                     "measurement_id": data.measurement_id,
                     "name": data.catalog_name,
                     "time": data.observation_mean_time.to_datetime(timezone=UTC)
                     if data.observation_mean_time is not None
                     else None,
-                    "data": data.thumbnail.tolist()
-                    if data.thumbnail is not None
-                    else None,
+                    "data": data.thumbnail.tolist(),
                     "units": str(data.thumbnail_unit),
                     "frequency": int(data.frequency.to_value("GHz"))
                     if data.frequency is not None
@@ -210,8 +248,7 @@ class ParquetOutput(SourceOutput):
             )
 
         df = pd.DataFrame.from_dict(output_data, orient="columns")
-
-        return df
+        return df.assign(assignment=pd.Series(df.get("assignment"), dtype=np.int64))
 
     def output(
         self,
@@ -227,37 +264,31 @@ class ParquetOutput(SourceOutput):
         input map in case e.g. we wish to reconstruct thumbnails from it.
         """
 
-        output_sources = self.create_sources(forced_photometry_candidates)
-
+        detections = list(self.sifted_sources(sifter_result))
+        assignments = {
+            source.measurement_id: assignment for source, assignment in detections
+        }
+        measured = forced_photometry_candidates + [source for source, _ in detections]
+        output_sources = self.create_sources(
+            forced_photometry_candidates
+            + [
+                source
+                for source, assignment in detections
+                if assignment == PhotometryAssignment.ASSIGNED
+            ]
+        )
         output_lightcurves = self.create_lightcurves(
-            forced_photometry_candidates, map_id=mapcat_id
-        )
-        output_sifter_lightcurves = self.create_sifter_lightcurves(
-            sifter_result, map_id=mapcat_id
-        )
-        combined_df = pd.concat(
-            [output_lightcurves, output_sifter_lightcurves], ignore_index=True
+            measured, map_id=mapcat_id, assignments=assignments
         ).assign(flags=np.uint32(0), flag_overrides=np.uint32(0))
         output_cutouts = self.create_cutouts(
-            forced_photometry_candidates, map_id=mapcat_id
+            measured, map_id=mapcat_id, assignments=assignments
         ).assign(flags=np.uint32(0), flag_overrides=np.uint32(0))
-        # Parquet requires one column type. Keep UUIDs binary for the uploader,
-        # and use text across all three files when a catalog supplies names.
-        frames = (output_sources, combined_df, output_cutouts)
-        if any(
-            isinstance(value, str)
-            for frame in frames
-            for value in frame.get("source_id", ())
-        ):
-            for frame in frames:
-                if "source_id" in frame:
-                    frame["source_id"] = frame["source_id"].map(str, na_action="ignore")
 
         output_sources.to_parquet(
             self._sources_filename(map_id=mapcat_id, map_name=map_name),
             index="source_id",
         )
-        combined_df.to_parquet(
+        output_lightcurves.to_parquet(
             self._lightcurve_filename(map_id=mapcat_id, map_name=map_name),
             index="measurement_id",
         )
