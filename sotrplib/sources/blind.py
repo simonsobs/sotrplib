@@ -1,7 +1,7 @@
 from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropydantic import AstroPydanticQuantity
-from mapcat.pointing.base import PointingModelProtocol
+from lightcurvedb.models.pointing import PointingModelProtocol
 from pixell import enmap
 from pydantic import BaseModel
 from structlog import get_logger

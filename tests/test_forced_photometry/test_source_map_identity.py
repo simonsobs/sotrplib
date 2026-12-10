@@ -2,9 +2,10 @@
 Each measured source records the map that gave it (map_id, map_name).
 """
 
+from uuid import uuid4
+
 import numpy as np
 import pytest
-import uuid7
 from astropy import units as u
 from pixell import enmap
 
@@ -15,7 +16,7 @@ from sotrplib.sources.sources import MeasuredSource
 
 
 def _with_mapcat_id(input_map):
-    map_id = uuid7.create()
+    map_id = uuid4()
     old = input_map.mapcat_id
     input_map.mapcat_id = map_id
     return map_id, old
@@ -37,6 +38,7 @@ def test_set_map(map_with_single_source):
         input_map.mapcat_id = old
     assert source.map_id == map_id
     assert source.map_name == input_map.map_name
+    assert MeasuredSource.model_validate_json(source.model_dump_json()).map_id == map_id
 
 
 def test_set_map_without_mapcat_id(map_with_single_source):

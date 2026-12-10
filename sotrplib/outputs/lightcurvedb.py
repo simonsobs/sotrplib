@@ -73,10 +73,8 @@ class LightcurveDBOutput(SourceOutput):
         dec: float,
     ) -> UUID | None:
         """
-        Translate a socat_id to lightcurvedb's own internal source_id via
-        the backend's indexed get_by_socat_id lookup, creating a new
-        lightcurvedb source (with a fresh, unrelated internal source_id)
-        if one doesn't exist yet and upsert_sources is enabled.
+        Resolve the catalog UUID or its external alias. New sources retain
+        their catalog UUID when copied into another LightcurveDB deployment.
         """
         try:
             existing = await backend.sources.get_by_socat_id(socat_id)
@@ -87,7 +85,7 @@ class LightcurveDBOutput(SourceOutput):
 
             source_id = await backend.sources.create(
                 source=Source(
-                    socat_id=socat_id,
+                    source_id=socat_id,
                     name=name,
                     ra=lightcurvedb_ra(ra),
                     dec=dec,
@@ -120,13 +118,13 @@ class LightcurveDBOutput(SourceOutput):
 
                 socat_id = source.crossmatches[0].catalog_idx
 
-                if socat_id in source_translations:
+                if socat_id is None or socat_id in source_translations:
                     continue
 
                 source_id = await self._lookup_or_create_source_id(
                     backend,
                     socat_id,
-                    source.crossmatches[0].source_id,
+                    str(source.crossmatches[0].source_id),
                     source.ra.to_value("deg"),
                     source.dec.to_value("deg"),
                 )
@@ -175,6 +173,7 @@ class LightcurveDBOutput(SourceOutput):
 
         frequency = int(input_measurement.frequency.to_value("GHz"))
         module = input_measurement.array
+        map_id = input_measurement.map_id or mapcat_id
 
         fm = FluxMeasurement(
             measurement_id=input_measurement.measurement_id,
@@ -212,7 +211,10 @@ class LightcurveDBOutput(SourceOutput):
                 if input_measurement.err_flux is not None
                 else 0.0
             ),
-            extra=MeasurementMetadata(flags=[str(f) for f in input_measurement.flags]),
+            extra=MeasurementMetadata(
+                flags=[str(f) for f in input_measurement.flags],
+                **({"map_id": str(map_id)} if map_id is not None else {}),
+            ),
             flags=flag_mask(input_measurement.flags),
         )
 

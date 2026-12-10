@@ -15,6 +15,7 @@ import asyncio
 
 import astropy.units as u
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 import uuid7
 from lightcurvedb.config import Settings
@@ -37,7 +38,6 @@ def _register_socat_source(settings: Settings, socat_id: uuid7.UUID) -> uuid7.UU
         async with settings.backend as backend:
             return await backend.sources.create(
                 Source(
-                    source_id=socat_id,
                     socat_id=socat_id,
                     name="Test",
                     ra=10.0,
@@ -55,13 +55,14 @@ def test_output_uploads_flux_measurement_with_uuid_crossmatch(
     socat_id = uuid7.create()
     lc_source_id = _register_socat_source(lightcurvedb_settings, socat_id)
 
-    candidate = make_candidate(socat_id, flux_mjy=42.0, with_thumbnail=False)
+    candidates = [
+        make_candidate(lc_source_id, flux_mjy=21.0, with_thumbnail=False),
+        make_candidate(socat_id, flux_mjy=42.0, with_thumbnail=False),
+    ]
     output = LightcurveDBOutput(settings=lightcurvedb_settings, upsert_sources=False)
 
-    # Must not raise -- previously crashed on int(catalog_idx) since
-    # catalog_idx is a real uuid.UUID, not something int() can parse.
     output.output(
-        forced_photometry_candidates=[candidate],
+        forced_photometry_candidates=candidates,
         sifter_result=SifterResult(
             source_candidates=[], transient_candidates=[], noise_candidates=[]
         ),
@@ -69,8 +70,7 @@ def test_output_uploads_flux_measurement_with_uuid_crossmatch(
     )
 
     fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{lc_source_id}.parquet")
-    assert len(fluxes) == 1
-    assert fluxes.iloc[0]["flux"] == pytest.approx(0.042)  # mJy -> Jy
+    assert sorted(fluxes["flux"]) == pytest.approx([0.021, 0.042])  # mJy -> Jy
 
 
 def test_output_links_cutout_to_correct_measurement(tmp_path, lightcurvedb_settings):
@@ -129,7 +129,7 @@ def test_output_creates_unregistered_source_when_upsert_enabled(
 
     sources = pd.read_parquet(tmp_path / "sources.parquet")
     assert len(sources) == 1
-    assert sources.iloc[0]["socat_id"] == str(socat_id)
+    assert sources.index[0] == str(socat_id)
 
     lc_source_id = sources.index[0]
     fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{lc_source_id}.parquet")
@@ -148,7 +148,9 @@ def test_output_skips_unregistered_source_when_upsert_disabled(
     output = LightcurveDBOutput(settings=lightcurvedb_settings, upsert_sources=False)
     sources_path = tmp_path / "sources.parquet"
     if empty_source_table_exists:
-        pd.DataFrame(columns=["socat_id"]).to_parquet(sources_path)
+        _register_socat_source(lightcurvedb_settings, uuid7.create())
+        empty_table = pq.read_table(sources_path).slice(0, 0)
+        pq.write_table(empty_table, sources_path)
 
     # Must not raise, even though the source was never registered.
     output.output(

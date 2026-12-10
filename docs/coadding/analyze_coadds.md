@@ -15,25 +15,12 @@ Before you run `sotrp` on coadds, make sure that you have these items:
    `mapcat_registration.enabled: true` (see [Make coadds](make_coadds.md)).
 2. **The coadd FITS files.** The `rho`, `kappa` and `time_mean` files of each
    coadd. `sotrp` does not use the depth-1 map files.
-3. **The mapcat environment variables.** `MAPCAT_DATABASE_NAME` and
+3. **The map catalog settings.** The LightcurveDB database and
    `MAPCAT_DEPTH_ONE_COADD_PARENT` must have the same values as in the
    `sotrp-coadd` run. The coadd paths in mapcat are relative to
    `MAPCAT_DEPTH_ONE_COADD_PARENT`.
 4. **The services that your config uses.** For example, SOCat for the source
    catalogs, and lightcurvedb or lightserve for the outputs.
-
-### sqlmodel versions
-
-sqlmodel 0.0.43 and later versions store datetime fields as UTC-aware values.
-These versions do not accept naive datetimes. sotrplib is compatible with the
-older and the newer versions:
-
-- It gives UTC-aware datetimes to mapcat.
-- It compares stored times with astropy `Time`. `Time` uses UTC for a naive
-  value.
-
-The two versions write SQLite files that you can use with each version.
-
 
 Config
 ------

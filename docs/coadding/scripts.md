@@ -24,11 +24,10 @@ job runs `sotrp-coadd` on its config (see [Make coadds](make_coadds.md)).
 
    ```
    python scripts/coadding/submit_week_coadds.py \
-     --database-name /path/to/mapcat.sqlite \
+     --database-name /path/to/transients.sqlite \
      --depth-one-parent /path/to/depth1/<run> \
      --output-dir /path/to/weekly_coadds \
      --repo-dir /path/to/your/sotrplib/checkout \
-     --socat-db-path /path/to/socat.db \
      --ephem-file-path '' \
      --time 08:00:00
    ```
@@ -68,10 +67,10 @@ Each config uses these settings:
   `{frequency}_{window start}_{window stop}` (unix times). The config and
   job files have the name `week<NN>_<frequency>`.
 
-Each job script sets `MAPCAT_DATABASE_NAME`, `MAPCAT_DEPTH_ONE_PARENT` and
-`MAPCAT_DEPTH_ONE_COADD_PARENT`. If SOCat is on (`--use-socat`, default), it
-also sets `socat_client_client_type=db`, and `socat_model_database_name` from
-`--socat-db-path`.
+Each job script sets the LightcurveDB SQLite path from `--database-name` and
+the depth-one and coadd product directories. By default the asteroid mask
+reads source records from the same SQLite file. An explicit `--socat-db-path`
+selects a separate source catalog for the job.
 
 ### Windows
 
@@ -85,7 +84,7 @@ and the last observation in the database.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--database-name` | (necessary) | The mapcat SQLite database. |
+| `--database-name` | (necessary) | The LightcurveDB SQLite database containing the map catalog. |
 | `--depth-one-parent` | (necessary) | The root directory of the depth-1 maps. |
 | `--output-dir` | (necessary) | The root directory of the coadd FITS files. |
 | `--coadd-parent` | `--output-dir` | The value of `MAPCAT_DEPTH_ONE_COADD_PARENT`. It must contain `--output-dir`. |

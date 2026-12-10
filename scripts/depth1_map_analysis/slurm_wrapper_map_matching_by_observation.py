@@ -21,11 +21,14 @@ slurm_submitter.py:
 import argparse as ap
 import json
 import os
-import sqlite3
-import uuid
-from datetime import datetime
+import shlex
+from datetime import UTC, datetime
 from getpass import getuser
 from pathlib import Path
+
+from lightcurvedb.client.sync import StorageClient
+from lightcurvedb.config import Settings
+from lightcurvedb.storage.prototype.maps import MapInterval
 
 USER = getuser()
 
@@ -35,8 +38,8 @@ P = ap.ArgumentParser(
 )
 P.add_argument(
     "--mapcat",
-    default=os.environ.get("MAPCAT_DATABASE_NAME", ""),
-    help="mapcat SQLite file to read the maps from. Default: $MAPCAT_DATABASE_NAME.",
+    default=os.environ.get("LIGHTCURVEDB_SQLITE_PATH", ""),
+    help="LightcurveDB SQLite file containing the maps. Defaults to LIGHTCURVEDB_SQLITE_PATH.",
 )
 P.add_argument(
     "--start-time",
@@ -129,49 +132,39 @@ P.add_argument("--time", default="02:00:00", help="Time limit for each job.")
 args = P.parse_args()
 
 
-def observations(db: str) -> list[list[dict]]:
+def observations(db: str) -> list[list[MapInterval]]:
     """Read the depth-1 maps and group them by overlapping time ranges."""
-    con = sqlite3.connect(db)
-    rows = con.execute(
-        "SELECT map_id, map_name, tube_slot, frequency, start_time, stop_time FROM depth_one_maps"
-    ).fetchall()
-    maps = []
-    for map_id, name, tube, band, start, stop in rows:
-        start, stop = (
-            datetime.fromisoformat(str(start)),
-            datetime.fromisoformat(str(stop)),
+    if not Path(db).is_file():
+        raise FileNotFoundError(db)
+    start_cut = datetime.fromisoformat(args.start_time) if args.start_time else None
+    end_cut = datetime.fromisoformat(args.end_time) if args.end_time else None
+    if start_cut is not None and start_cut.tzinfo is None:
+        start_cut = start_cut.replace(tzinfo=UTC)
+    if end_cut is not None and end_cut.tzinfo is None:
+        end_cut = end_cut.replace(tzinfo=UTC)
+    settings = Settings(backend_type="sqlite", sqlite_path=db)
+    with StorageClient(settings, initialize=False) as client:
+        maps = client.call(
+            client.backend.maps.map_intervals,
+            frequencies=args.bands,
+            tube_slots=args.optics_tubes,
+            start=start_cut,
+            end=end_cut,
         )
-        if tube not in args.optics_tubes or band not in args.bands:
-            continue
-        if args.start_time and start < datetime.fromisoformat(args.start_time):
-            continue
-        if args.end_time and start >= datetime.fromisoformat(args.end_time):
-            continue
-        maps.append(
-            dict(
-                map_id=str(uuid.UUID(str(map_id))),
-                name=name,
-                tube=tube,
-                band=band,
-                start=start,
-                stop=stop,
-            )
-        )
-
-    groups: list[list[dict]] = []
+    groups: list[list[MapInterval]] = []
     end = None
-    for m in sorted(maps, key=lambda m: m["start"]):
-        if end is not None and m["start"] <= end:
+    for m in maps:
+        if end is not None and m.start_time <= end:
             groups[-1].append(m)
-            end = max(end, m["stop"])
+            end = max(end, m.stop_time)
         else:
             groups.append([m])
-            end = m["stop"]
+            end = m.stop_time
     return groups
 
 
-def config(obs: list[dict], out_dir: str, summary_dir: str) -> dict:
-    bands = sorted({m["band"] for m in obs})
+def config(obs: list[MapInterval], out_dir: str, summary_dir: str) -> dict:
+    bands = sorted({m.frequency for m in obs})
     beam = {
         b: str(Path(args.code_dir) / args.beam_profile.format(band=b))
         if not os.path.isabs(args.beam_profile)
@@ -182,7 +175,7 @@ def config(obs: list[dict], out_dir: str, summary_dir: str) -> dict:
         "maps": {
             "map_generator_type": "mapcat_database",
             "number_to_read": len(obs),
-            "map_ids": [m["map_id"] for m in obs],
+            "map_ids": [str(m.map_id) for m in obs],
             "rerun": True,
         },
         "source_catalogs": [
@@ -268,6 +261,8 @@ def slurm(name: str, config_file: str, log_file: str, slurm_out_dir: str) -> str
 cd {args.code_dir}
 source {venv}/bin/activate
 source {args.env_setup_file}
+export LIGHTCURVEDB_BACKEND_TYPE=sqlite
+export LIGHTCURVEDB_SQLITE_PATH={shlex.quote(str(Path(args.mapcat).resolve()))}
 export sotrp_runner=basic
 
 # Run the code in --code-dir, not the code of the installed sotrp command.
@@ -278,7 +273,7 @@ echo "sotrp exit status $?"
 
 
 if not args.mapcat:
-    P.error("give --mapcat or set MAPCAT_DATABASE_NAME")
+    P.error("give --mapcat or set LIGHTCURVEDB_SQLITE_PATH")
 
 out_dir = str(Path(args.out_dir).resolve()) + "/"
 summary_dir = out_dir + "map_match/"
@@ -289,7 +284,7 @@ for d in (out_dir, summary_dir, script_dir, slurm_out_dir):
 
 groups = observations(args.mapcat)
 for obs in groups:
-    label = min(m["start"] for m in obs).strftime("%Y%m%d-%H%M%S")
+    label = obs[0].start_time.strftime("%Y%m%d-%H%M%S")
     config_file = f"{script_dir}obs_{label}_config.json"
     with open(config_file, "w") as f:
         json.dump(config(obs, out_dir, summary_dir), f, indent=4)

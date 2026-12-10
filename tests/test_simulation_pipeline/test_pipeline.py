@@ -10,9 +10,11 @@ from itertools import combinations
 import numpy as np
 import pytest
 from astropy import units as u
-from mapcat.pointing.base import PointingModelStats
-from mapcat.pointing.const import ConstantPointingModel
-from mapcat.pointing.poly import PolynomialPointingModel
+from lightcurvedb.models.pointing import (
+    ConstantPointingModel,
+    PointingModelStats,
+    PolynomialPointingModel,
+)
 
 from sotrplib.flags import FlagDefinition, MapFlag, Severity
 from sotrplib.handlers.basic import PipelineRunner

@@ -21,6 +21,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: simonsobs/lightcurvedb
+          path: .lightcurvedb
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
@@ -29,7 +33,7 @@ jobs:
         uses: astral-sh/setup-uv@v6
 
       - name: Sync uv
-        run: uv pip install pixell; uv pip install -e ".[dev,prefect]"
+        run: uv pip install pixell; uv pip install -e "./.lightcurvedb[map-tools,source-tools]" -e ".[dev,prefect]"
 
       - name: Run tests
         run: pytest --cov

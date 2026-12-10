@@ -7,6 +7,7 @@ import datetime
 import itertools
 from collections.abc import Iterable
 from pathlib import Path
+from uuid import UUID
 
 import pandas as pd
 from astropy.time import TimezoneInfo
@@ -17,7 +18,7 @@ from uuid7 import UUID as UUID7
 from sotrplib.flags import FlagFilter, flag_mask
 from sotrplib.sifter.core import SifterResult
 from sotrplib.sims.sim_sources import SimulatedSource
-from sotrplib.sources.sources import MeasuredSource
+from sotrplib.sources.sources import CrossMatch, MeasuredSource
 
 from .core import SourceOutput
 
@@ -59,6 +60,19 @@ CUTOUT_COLUMNS = (
 def _uint32_masks(df: pd.DataFrame) -> pd.DataFrame:
     """lightcurvedb needs flags and flag_overrides as uint32, also with no rows."""
     return df.astype({"flags": "uint32", "flag_overrides": "uint32"})
+
+
+def catalog_id(match: CrossMatch):
+    """Use the catalog UUID for SOCat entries and preserve other catalogs' IDs."""
+    if match.catalog_name == "socat" and match.catalog_idx is not None:
+        return UUID(str(match.catalog_idx))
+    return match.source_id
+
+
+def measurement_source_id(source: MeasuredSource):
+    if source.crossmatches and source.crossmatches[0].catalog_name == "socat":
+        return catalog_id(source.crossmatches[0])
+    return source.source_id
 
 
 class ParquetOutput(SourceOutput):
@@ -116,14 +130,17 @@ class ParquetOutput(SourceOutput):
 
         for data in measured:
             for match in data.crossmatches:
-                if match.source_id in output_data:
+                source_id = catalog_id(match)
+                if source_id in output_data:
                     continue
 
-                output_data[match.source_id] = {
+                output_data[source_id] = {
                     "ra": match.ra.to_value("deg"),
                     "dec": match.dec.to_value("deg"),
-                    "source_id": match.source_id,
-                    "name": match.catalog_name,
+                    "source_id": source_id,
+                    "name": str(match.source_id)
+                    if match.catalog_name == "socat"
+                    else match.catalog_name,
                     "variable": True,
                     "extra": {
                         "source_type": data.source_type,
@@ -156,7 +173,7 @@ class ParquetOutput(SourceOutput):
                     "dec_uncertainty": data.err_dec.to_value("deg")
                     if data.err_dec is not None
                     else None,
-                    "source_id": data.source_id,
+                    "source_id": measurement_source_id(data),
                     "name": data.catalog_name,
                     "flux": data.flux.to_value("mJy"),
                     "flux_err": data.err_flux.to_value("mJy")
@@ -216,7 +233,7 @@ class ParquetOutput(SourceOutput):
         for data in measured:
             output_data.append(
                 {
-                    "source_id": data.source_id,
+                    "source_id": measurement_source_id(data),
                     "measurement_id": data.measurement_id,
                     "name": data.catalog_name,
                     "time": data.observation_mean_time.to_datetime(timezone=UTC)
@@ -256,10 +273,6 @@ class ParquetOutput(SourceOutput):
         )
 
         output_sources = self.create_sources(forced_photometry_candidates)
-        output_sources.to_parquet(
-            self._sources_filename(map_id=mapcat_id, map_name=map_name),
-            index="source_id",
-        )
 
         output_lightcurves = self.create_lightcurves(
             forced_photometry_candidates, map_id=mapcat_id
@@ -275,13 +288,28 @@ class ParquetOutput(SourceOutput):
         combined_df = (
             pd.concat(populated, ignore_index=True) if populated else output_lightcurves
         )
+        output_cutouts = self.create_cutouts(
+            forced_photometry_candidates, map_id=mapcat_id
+        )
+
+        # Use a common identifier type across the files if any catalog uses names.
+        frames = (output_sources, combined_df, output_cutouts)
+        if any(
+            isinstance(value, str)
+            for frame in frames
+            for value in frame.get("source_id", ())
+        ):
+            for frame in frames:
+                if "source_id" in frame:
+                    frame["source_id"] = frame["source_id"].map(str, na_action="ignore")
+
+        output_sources.to_parquet(
+            self._sources_filename(map_id=mapcat_id, map_name=map_name),
+            index="source_id",
+        )
         _uint32_masks(combined_df).to_parquet(
             self._lightcurve_filename(map_id=mapcat_id, map_name=map_name),
             index="measurement_id",
-        )
-
-        output_cutouts = self.create_cutouts(
-            forced_photometry_candidates, map_id=mapcat_id
         )
         _uint32_masks(output_cutouts).to_parquet(
             self._cutout_filename(map_id=mapcat_id, map_name=map_name),
