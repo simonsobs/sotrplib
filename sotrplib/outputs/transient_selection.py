@@ -127,7 +127,7 @@ class DirectTransientSelection(MapMatchOutput):
                 for map_id, (flux, _) in measurements.items():
                     if map_id not in saved:
                         row = UnassignedFluxMeasurement.model_validate(
-                            flux.model_dump()
+                            flux.model_dump(exclude={"assignment"})
                         )
                         await backend.unassigned_fluxes.create(row)
                         saved[map_id] = row
@@ -143,7 +143,11 @@ class DirectTransientSelection(MapMatchOutput):
                 )
                 source_id = decision.canonical_source_id
             else:
-                source_id = UUID(candidate.review_metadata["canonical_source_id"])
+                # Unified storage promotes the candidate in place.
+                metadata = candidate.review_metadata or {}
+                source_id = UUID(
+                    metadata.get("canonical_source_id", str(candidate.source_id))
+                )
 
             for map_id, (_, cutout) in measurements.items():
                 if cutout is None or map_id not in saved:
@@ -152,9 +156,11 @@ class DirectTransientSelection(MapMatchOutput):
                 try:
                     await backend.cutouts.retrieve_cutout(source_id, row.measurement_id)
                 except CutoutNotFoundException:
+                    flux = await backend.fluxes.get(row.measurement_id)
                     await backend.cutouts.create(
                         cutout.model_copy(
                             update={
+                                **flux.model_dump(include={"assignment"}),
                                 "source_id": source_id,
                                 "measurement_id": row.measurement_id,
                                 "time": row.time.astimezone(UTC),

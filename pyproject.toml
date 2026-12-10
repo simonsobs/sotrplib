@@ -27,7 +27,7 @@ dependencies = [
     "astropydantic",
     "numpydantic",
     "pyinstrument",
-    "lightcurvedb[map-tools,source-tools] @ git+https://github.com/simonsobs/lightcurvedb@61a8eb6cce1b68cd0e336082566834837ef3e6a5",
+    "lightcurvedb[map-tools,source-tools] @ git+https://github.com/simonsobs/lightcurvedb@6db116a2663ef5ef2c101fefb5b0f30f35b58015",
     "soauth",
     "uuid7-standard",
 ]
