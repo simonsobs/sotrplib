@@ -143,11 +143,11 @@ class MapCatDatabaseReader(ABC):
         """Select eligible maps and record their start times when tracking is enabled."""
         self.map_ids.clear()
         tiles = {
-            (
-                ra_to_index(source.ra.to_value(u.deg)),
-                dec_to_index(source.dec.to_value(u.deg)),
-            )
+            tile
             for source in self.sources
+            for tile in sky_coverage_tiles(
+                source.ra.to_value(u.deg), source.dec.to_value(u.deg)
+            )
         }
 
         results = await storage.select_maps(
@@ -207,6 +207,7 @@ class MapCatDatabaseReader(ABC):
                     item.pointing_model_stats = fits[0].residual_stats
             if self.track_processing:
                 await start_processing(storage, key, status)
+                item._track_processing = True
             self.map_ids.append(map_id)
             maps.append(item)
         return maps
@@ -413,6 +414,19 @@ def already_processed(
             and Time.now() - Time(row.processing_start) < stale_limit
         )
     )
+
+
+def sky_coverage_tiles(ra: float, dec: float) -> list[tuple[int, int]]:
+    """
+    Return the mapcat sky-coverage tiles (x, y) that can hold the point
+    (ra, dec), in degrees, with ra in [0, 360).
+
+    The mapcat tile indices are all positive: x is in [0, 36) and y is
+    in [0, 18).
+    """
+    dec_idx = dec_to_index(dec)
+    tiles = [(ra_to_index(ra), dec_idx)]
+    return tiles
 
 
 def set_processing_start(

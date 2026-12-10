@@ -110,6 +110,10 @@ class ProcessableMap(ABC):
     _parent_database: str | None = None
     "Configured database name or local path for a map read from LightcurveDB."
 
+    _track_processing: bool = False
+    "True if the reader set a processing status for this map in mapcat. The "
+    "runner then sets the end status of the map."
+
     pointing_model: PointingModel | None = None
     pointing_model_stats: PointingModelStats | None = None
 
@@ -735,6 +739,7 @@ class MatchedFilteredIntensityAndInverseVarianceMap(ProcessableMap):
         if self.prefiltered_map.mapcat_id is not None:
             self.mapcat_id = self.prefiltered_map.mapcat_id
         self._parent_database = self.prefiltered_map._parent_database
+        self._track_processing = self.prefiltered_map._track_processing
         self.pointing_model = self.prefiltered_map.pointing_model
         self.pointing_model_stats = self.prefiltered_map.pointing_model_stats
         self._hits = self.prefiltered_map._hits
