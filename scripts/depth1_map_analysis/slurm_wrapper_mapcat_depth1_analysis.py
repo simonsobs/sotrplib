@@ -115,7 +115,7 @@ P.add_argument(
 P.add_argument(
     "--thumbnail-radius",
     action="store",
-    default="0.1 deg",
+    default="10 arcmin",
     type=str,
     help="Thumbnail radius (half-width of square map), json compatible quantity.",
 )
@@ -261,9 +261,6 @@ def generate_config_json(
     "forced_photometry": {{
         "photometry_type": "lmfit",
         "reproject_thumbnails": "True",
-        "flux_limit_centroid": "0.1 Jy",
-        "thumbnail_half_width": "4 arcmin",
-        "allowable_center_offset": "1.0 arcmin",
         "near_source_rel_flux_limit": 1.0
     }},
     "sifter": {{
@@ -334,6 +331,7 @@ for band in args.bands:
             str(args.ncores),
             args.script_dir if args.script_dir else os.getcwd(),
             args.slurm_out_dir,
+            env_setup_file=args.env_setup_file,
         )
         slurm_text += f"srun --overlap sotrp -c {config_file} > {args.out_dir}{tube}_{band}_sotrp.log "
 

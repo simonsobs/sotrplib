@@ -1,12 +1,13 @@
-from itertools import combinations
+import itertools
 from typing import Iterable
 
 import numpy as np
+import structlog
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
-from mapcat.pointing.const import ConstantPointingModel
-from mapcat.pointing.poly import PolynomialPointingModel
+from lightcurvedb.models.pointing import ConstantPointingModel, PolynomialPointingModel
 
+from sotrplib.flags import MapFlag, Severity
 from sotrplib.maps.core import ProcessableMap
 from sotrplib.maps.database import save_pointing_model, set_processing_end
 from sotrplib.maps.map_coadding import EmptyMapCoadder, MapCoadder
@@ -17,9 +18,9 @@ from sotrplib.maps.pointing import (
 from sotrplib.maps.postprocessor import MapPostprocessor
 from sotrplib.maps.preprocessor import MapPreprocessor
 from sotrplib.maps.utils import enmap_box_to_skycoord
-from sotrplib.outputs.core import MapOutput, SourceOutput
+from sotrplib.outputs.core import MapMatchOutput, MapOutput, SourceOutput
 from sotrplib.sifter.core import EmptySifter, SifterResult, SiftingProvider
-from sotrplib.sifter.crossmatch import crossmatch_mask, n_wise_crossmatch
+from sotrplib.sifter.map_matching import EmptyMapMatcher, MapMatcher, MapResult
 from sotrplib.sims.sim_source_generators import (
     SimulatedSource,
     SimulatedSourceGenerator,
@@ -54,6 +55,8 @@ class BaseRunner:
     sifter: SiftingProvider | None
     source_outputs: list[SourceOutput] | None
     map_outputs: list[MapOutput] | None
+    map_matcher: MapMatcher | None
+    map_match_outputs: list[MapMatchOutput] | None
     profile: bool = False
 
     def __init__(
@@ -72,6 +75,8 @@ class BaseRunner:
         sifter: SiftingProvider | None,
         source_outputs: list[SourceOutput] | None,
         map_outputs: list[MapOutput] | None,
+        map_matcher: MapMatcher | None = None,
+        map_match_outputs: list[MapMatchOutput] | None = None,
         profile: bool = False,
     ):
         self.map_coadder = map_coadder or EmptyMapCoadder()
@@ -88,6 +93,8 @@ class BaseRunner:
         self.sifter = sifter or EmptySifter()
         self.source_outputs = source_outputs or []
         self.map_outputs = map_outputs or []
+        self.map_matcher = map_matcher or EmptyMapMatcher()
+        self.map_match_outputs = map_match_outputs or []
         self.profile = profile
 
     @property
@@ -109,9 +116,11 @@ class BaseRunner:
     def build_map(self, input_map: ProcessableMap) -> ProcessableMap:
         self.profilable_task(input_map.build)()
         output_map = input_map
-        if not np.any(output_map.hits > 0):
+        if not input_map.check_hits():
             if input_map._parent_database is not None:
-                set_processing_end(input_map.mapcat_id)
+                self.profilable_task(set_processing_end)(
+                    input_map.mapcat_id, map_type=input_map.map_type
+                )
             return None
         for preprocessor in self.preprocessors:
             output_map = self.profilable_task(preprocessor.preprocess)(
@@ -180,133 +189,241 @@ class BaseRunner:
 
     def coadd_and_analyze_maps(
         self, maps: list[ProcessableMap], simulated_sources: list[SimulatedSource]
-    ) -> tuple[list[MeasuredSource], SifterResult]:
+    ) -> MapResult | None:
         """
         Coadd and analyze maps in a single task to avoid passing maps between processes.
+        If the map matcher does not hold the results, write the source outputs here
+        and return None.
         """
         coadded_map = self.profilable_task(self.map_coadder.coadd_maps)(maps)
-        return self.profilable_task(self.analyze_map)(
+        if coadded_map is None:
+            ## input_flag_filter excluded all the input maps
+            for input_map in maps:
+                input_map.release()
+            return None
+        result = self.profilable_task(self.analyze_map)(
             input_map=coadded_map, simulated_sources=simulated_sources
         )
+        # The runner keeps these objects until the end of the run, and the result
+        # does not use their arrays. Without this, the memory increases with each map.
+        coadded_map.release()
+        for input_map in maps:
+            input_map.release()
+        if result is not None and not self.map_matcher.hold_all_maps:
+            self.output_map_result(result)
+            return None
+        return result
 
     def analyze_map(
         self, input_map: ProcessableMap, simulated_sources: list[SimulatedSource]
-    ) -> tuple[list[MeasuredSource], SifterResult]:
-        input_map = self.profilable_task(self.build_map)(input_map)
+    ) -> MapResult | None:
+        """
+        Analyze one map and write its map outputs. Source outputs are not
+        written here: they wait for map matching, which needs every map's
+        results (see output_map_result). Returns None for an empty map.
+        """
+        # If an exception occurs, set the processing status to failed.
+        try:
+            input_map = self.profilable_task(self.build_map)(input_map)
 
-        if input_map is not None:
-            self.profilable_task(input_map.finalize)()
-        else:
-            return [], None
+            if input_map is not None:
+                self.profilable_task(input_map.finalize)()
+            else:
+                return None
+            input_map.flag_missing_time_map()
 
-        injected_sources, input_map = self.profilable_task(self.source_injector.inject)(
-            input_map=input_map, simulated_sources=simulated_sources
-        )
+            injected_sources, input_map = self.profilable_task(
+                self.source_injector.inject
+            )(input_map=input_map, simulated_sources=simulated_sources)
 
-        for postprocessor in self.postprocessors:
-            input_map = self.profilable_task(postprocessor.postprocess)(
-                input_map=input_map
-            )
-
-        pointing_sources = self.profilable_task(self.pointing_provider.force)(
-            input_map=input_map, catalogs=self.source_catalogs
-        )
-
-        cached = getattr(input_map, "pointing_model", None)
-        if isinstance(cached, (ConstantPointingModel | PolynomialPointingModel)):
-            pointing_model = cached
-        else:
-            pointing_model, pointing_model_stats = self.profilable_task(
-                self.pointing_residual_model.build_model
-            )(pointing_sources=pointing_sources)
-            if input_map._parent_database is not None:
-                save_pointing_model(
-                    input_map.mapcat_id, pointing_model, pointing_model_stats
+            for postprocessor in self.postprocessors:
+                input_map = self.profilable_task(postprocessor.postprocess)(
+                    input_map=input_map
                 )
 
-        forced_photometry_candidates = self.profilable_task(
-            self.forced_photometry.force
-        )(
-            input_map=input_map,
-            catalogs=self.source_catalogs,
-            pointing_model=pointing_model,
-        )
-
-        source_subtracted_map = self.profilable_task(self.source_subtractor.subtract)(
-            sources=forced_photometry_candidates, input_map=input_map
-        )
-
-        blind_sources, _ = self.profilable_task(self.blind_search.search)(
-            input_map=source_subtracted_map,
-            pointing_model=pointing_model,
-        )
-
-        sifter_result = self.profilable_task(self.sifter.sift)(
-            sources=blind_sources,
-            catalogs=self.source_catalogs,
-            input_map=source_subtracted_map,
-        )
-
-        for output in self.source_outputs:
-            self.profilable_task(output.output)(
-                forced_photometry_candidates=forced_photometry_candidates,
-                sifter_result=sifter_result,
-                map_name=input_map.map_name,
-                mapcat_id=input_map.mapcat_id,
-                pointing_sources=pointing_sources,
-                injected_sources=injected_sources,
+            pointing_sources = self.profilable_task(self.pointing_provider.force)(
+                input_map=input_map, catalogs=self.source_catalogs
             )
 
-        for output in self.map_outputs:
-            self.profilable_task(output.output)(input_map=input_map)
+            cached = input_map.pointing_model
+            if isinstance(cached, (ConstantPointingModel | PolynomialPointingModel)):
+                pointing_model = cached
+                pointing_model_stats = input_map.pointing_model_stats
+                if (
+                    isinstance(cached, PolynomialPointingModel)
+                    and pointing_model_stats is not None
+                    and pointing_model_stats.n_sources is None
+                ):
+                    # Older polynomial rows stored model scatter, not residuals.
+                    pointing_model_stats = None
+            else:
+                pointing_model, pointing_model_stats = self.profilable_task(
+                    self.pointing_residual_model.build_model
+                )(pointing_sources=pointing_sources)
+                # The key of the pointing-residual table is the depth-1
+                # map_id. Thus, do not save the model of a coadd.
+                if (
+                    input_map._parent_database is not None
+                    and input_map.map_type == "depth1_map"
+                ):
+                    save_pointing_model(
+                        input_map.mapcat_id, pointing_model, pointing_model_stats
+                    )
 
-        if input_map._parent_database is not None:
-            self.profilable_task(set_processing_end)(input_map.mapcat_id)
-        return forced_photometry_candidates, sifter_result
+            if pointing_model_stats is not None:
+                if not pointing_model_stats.n_sources and not isinstance(
+                    self.pointing_residual_model, EmptyPointingOffset
+                ):
+                    input_map.add_flag(MapFlag(code="pointing_not_corrected"))
+                residuals_flag = self.pointing_residual_model.residuals_flag(
+                    pointing_model_stats, input_map=input_map
+                )
+                if residuals_flag is not None:
+                    input_map.add_flag(residuals_flag)
 
-    def crossmatch_pair(
-        self, candidates: tuple[list], radius: float = 1.5
-    ) -> list[list[tuple]]:
-        positions_1 = np.array([[src.dec.value, src.ra.value] for src in candidates[0]])
-        positions_2 = np.array([[src.dec.value, src.ra.value] for src in candidates[1]])
-        if len(positions_1) == 0 or len(positions_2) == 0:
-            return []
+            forced_photometry_candidates = self.profilable_task(
+                self.forced_photometry.force
+            )(
+                input_map=input_map,
+                catalogs=self.source_catalogs,
+                pointing_model=pointing_model,
+            )
 
-        # FIXME: use a better radius
-        _, matches = self.profilable_task(crossmatch_mask)(
-            positions_1, positions_2, radius=radius, return_matches=True
-        )
-        return matches
+            source_subtracted_map = self.profilable_task(
+                self.source_subtractor.subtract
+            )(sources=forced_photometry_candidates, input_map=input_map)
 
-    def run(self, maps: list[ProcessableMap]) -> tuple[list[list], list[object]]:
+            blind_sources, _ = self.profilable_task(self.blind_search.search)(
+                input_map=source_subtracted_map,
+                pointing_model=pointing_model,
+            )
+
+            sifter_result = self.profilable_task(self.sifter.sift)(
+                sources=blind_sources,
+                catalogs=self.source_catalogs,
+                input_map=source_subtracted_map,
+            )
+
+            for output in self.map_outputs:
+                self.profilable_task(output.output)(input_map=input_map)
+
+            ## Only BAD map flags go on the measurements; MapResult has all of them.
+            bad_map_flags = [f for f in input_map.flags if f.severity == Severity.BAD]
+            for source in itertools.chain(
+                forced_photometry_candidates,
+                pointing_sources,
+                sifter_result.source_candidates,
+                sifter_result.transient_candidates,
+                sifter_result.noise_candidates,
+            ):
+                for flag in bad_map_flags:
+                    source.add_flag(flag)
+
+            result = MapResult(
+                map_name=input_map.map_name,
+                mapcat_id=input_map.mapcat_id,
+                map_type=input_map.map_type,
+                array=input_map.array,
+                frequency=input_map.frequency,
+                observation_start=input_map.observation_start,
+                forced_photometry_candidates=forced_photometry_candidates,
+                sifter_result=sifter_result,
+                pointing_sources=pointing_sources,
+                injected_sources=injected_sources,
+                from_database=input_map._parent_database is not None,
+                flags=list(input_map.flags),
+            )
+            # A preprocessor can make a new map. Reference cycles can keep it in
+            # memory after this method, thus remove its arrays here.
+            input_map.release()
+            source_subtracted_map.release()
+            return result
+        except Exception:
+            # Set the status to "failed". If the status stays "processing",
+            # the reader skips the map on the next run.
+            if getattr(input_map, "_parent_database", None) is not None:
+                self.profilable_task(set_processing_end)(
+                    input_map.mapcat_id, map_type=input_map.map_type, status="failed"
+                )
+            raise
+
+    def output_map_result(self, result: MapResult) -> None:
+        """
+        Write one map's source outputs, after map matching, and only then
+        mark the map completed.
+        """
+        try:
+            for output in self.source_outputs:
+                self.profilable_task(output.output)(
+                    forced_photometry_candidates=result.forced_photometry_candidates,
+                    sifter_result=result.sifter_result,
+                    map_name=result.map_name,
+                    mapcat_id=result.mapcat_id,
+                    pointing_sources=result.pointing_sources,
+                    injected_sources=result.injected_sources,
+                )
+        except Exception:
+            if result.from_database:
+                self.profilable_task(set_processing_end)(
+                    result.mapcat_id, map_type=result.map_type, status="failed"
+                )
+            raise
+
+        if result.from_database:
+            self.profilable_task(set_processing_end)(
+                result.mapcat_id, map_type=result.map_type
+            )
+
+    def run(
+        self, maps: list[ProcessableMap]
+    ) -> list[tuple[list[MeasuredSource], SifterResult]]:
         return self.flow(self._run)(maps)
 
-    def _run(self, maps: list[ProcessableMap]) -> tuple[list[list], list[object]]:
+    def _run(
+        self, maps: list[ProcessableMap]
+    ) -> list[tuple[list[MeasuredSource], SifterResult]]:
         """
         The actual pipeline run logic has to be in a separate method so that it can be
         decorated with the flow as prefect needs these to be defined in advance.
+
+        If map_matcher.hold_all_maps is True, returns one (forced photometry
+        sources, sifter result) tuple for each map set. If it is False, or if
+        there are no maps, returns an empty list.
         """
+        # Before the reader starts, because the reader sets the processing status.
+        if not self.map_matcher.hold_all_maps and self.map_match_outputs:
+            raise ValueError(
+                "map_match_outputs need the results of all the maps. Use a map "
+                "matcher with hold_all_maps=True."
+            )
+        maps = list(maps)
+        if not maps:
+            structlog.get_logger().warning(
+                "pipeline.no_maps_found",
+                message="No input maps. Check the map configuration or database query.",
+            )
+            return []
         sky_box = self.extract_bounding_box(maps)
         time_range = self.observation_time_range(maps)
         all_simulated_sources = self.basic_task(self.simulate_sources)(
             sky_box, time_range
         )
         map_sets = self.basic_task(self.map_coadder.group_maps)(maps)
-        results = (
+        map_results = (
             self.basic_task(self.coadd_and_analyze_maps)
             .map(map_sets, self.unmapped(all_simulated_sources))
             .result()
         )
-        all_transient_candidates = [res[1].transient_candidates for res in results]
-        matches = (
-            self.basic_task(self.crossmatch_pair)
-            .map(combinations(all_transient_candidates, 2))
-            .result()
-        )
+        # Held in memory until every map is analyzed, so map matching can
+        # group transient candidates across maps before anything is written.
+        map_results = [r for r in map_results if r is not None]
+        map_results, summary = self.profilable_task(self.map_matcher.match)(map_results)
 
-        cross_matches = self.profilable_task(n_wise_crossmatch)(
-            matches,
-            dict(zip([mm[0].mapcat_id for mm in map_sets], all_transient_candidates)),
-        )
+        self.basic_task(self.output_map_result).map(map_results).result()
 
-        return results
+        # After the source outputs, so that a failure here does not leave
+        # maps in the "processing" state.
+        for output in self.map_match_outputs:
+            self.profilable_task(output.output)(summary=summary)
+
+        return [(r.forced_photometry_candidates, r.sifter_result) for r in map_results]

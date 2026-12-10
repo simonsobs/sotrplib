@@ -7,20 +7,36 @@ from datetime import timezone
 from uuid import UUID
 
 import uuid7
-from astropy.time import Time
+from astropy.time import Time, TimezoneInfo
 from lightcurvedb.config import Settings as LightcurveDBSettings
 from lightcurvedb.models.cutout import Cutout
-from lightcurvedb.models.exceptions import SourceNotFoundException
-from lightcurvedb.models.flux import FluxMeasurement
+from lightcurvedb.models.exceptions import (
+    InstrumentNotFoundException,
+    SourceNotFoundException,
+)
+from lightcurvedb.models.flux import FluxMeasurement, MeasurementMetadata
+from lightcurvedb.models.instrument import Instrument
 from lightcurvedb.models.source import Source
 from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 
+from sotrplib.flags import FlagFilter, flag_mask
 from sotrplib.sifter.core import SifterResult
 from sotrplib.sims.sim_sources import SimulatedSource
 from sotrplib.sources.sources import MeasuredSource
 
 from .core import SourceOutput
+
+UTC = TimezoneInfo(tzname="utc")
+
+
+def lightcurvedb_ra(ra_deg: float) -> float:
+    """
+    Return the RA in the lightcurvedb range [-180, 180) degrees. The
+    lightcurvedb tables reject an RA that is not in this range, and sotrplib
+    gives RA in [0, 360).
+    """
+    return (ra_deg + 180.0) % 360.0 - 180.0
 
 
 class LightcurveDBOutput(SourceOutput):
@@ -34,10 +50,18 @@ class LightcurveDBOutput(SourceOutput):
         self,
         settings: LightcurveDBSettings,
         upsert_sources: bool = False,
+        create_instruments: bool = True,
+        telescope: str = "lat",
+        instrument: str = "latr",
+        flag_filter: FlagFilter | None = None,
         log: FilteringBoundLogger | None = None,
     ):
         self.settings = settings
+        self.flag_filter = flag_filter or FlagFilter()
         self.upsert_sources = upsert_sources
+        self.create_instruments = create_instruments
+        self.telescope = telescope
+        self.instrument = instrument
         self.log = log or get_logger()
 
     async def _lookup_or_create_source_id(
@@ -49,10 +73,8 @@ class LightcurveDBOutput(SourceOutput):
         dec: float,
     ) -> UUID | None:
         """
-        Translate a socat_id to lightcurvedb's own internal source_id via
-        the backend's indexed get_by_socat_id lookup, creating a new
-        lightcurvedb source (with a fresh, unrelated internal source_id)
-        if one doesn't exist yet and upsert_sources is enabled.
+        Resolve the catalog UUID or its external alias. New sources retain
+        their catalog UUID when copied into another LightcurveDB deployment.
         """
         try:
             existing = await backend.sources.get_by_socat_id(socat_id)
@@ -63,9 +85,9 @@ class LightcurveDBOutput(SourceOutput):
 
             source_id = await backend.sources.create(
                 source=Source(
-                    socat_id=socat_id,
+                    source_id=socat_id,
                     name=name,
-                    ra=ra,
+                    ra=lightcurvedb_ra(ra),
                     dec=dec,
                     variable=False,
                     extra=None,
@@ -96,13 +118,13 @@ class LightcurveDBOutput(SourceOutput):
 
                 socat_id = source.crossmatches[0].catalog_idx
 
-                if socat_id in source_translations:
+                if socat_id is None or socat_id in source_translations:
                     continue
 
                 source_id = await self._lookup_or_create_source_id(
                     backend,
                     socat_id,
-                    source.crossmatches[0].source_id,
+                    str(source.crossmatches[0].source_id),
                     source.ra.to_value("deg"),
                     source.dec.to_value("deg"),
                 )
@@ -139,13 +161,27 @@ class LightcurveDBOutput(SourceOutput):
             )
             return None
 
+        if input_measurement.frequency is None or input_measurement.array is None:
+            self.log.warning(
+                "lightcurvedb.output.skipping_source_no_frequency_or_array",
+                frequency=input_measurement.frequency,
+                array=input_measurement.array,
+                ra=input_measurement.ra.to_value("deg"),
+                dec=input_measurement.dec.to_value("deg"),
+            )
+            return None
+
+        frequency = int(input_measurement.frequency.to_value("GHz"))
+        module = input_measurement.array
+        map_id = input_measurement.map_id or mapcat_id
+
         fm = FluxMeasurement(
-            measurement_id=uuid7.create(),
-            frequency=90,
-            module="i1",
+            measurement_id=input_measurement.measurement_id,
+            frequency=frequency,
+            module=module,
             source_id=source_id,
             time=(
-                input_measurement.observation_mean_time.to_datetime()
+                input_measurement.observation_mean_time.to_datetime(timezone=UTC)
                 if input_measurement.observation_mean_time is not None
                 else (
                     map_time.to_datetime(timezone=timezone.utc)
@@ -153,7 +189,7 @@ class LightcurveDBOutput(SourceOutput):
                     else None
                 )
             ),
-            ra=input_measurement.ra.to_value("deg"),
+            ra=lightcurvedb_ra(input_measurement.ra.to_value("deg")),
             dec=input_measurement.dec.to_value("deg"),
             ra_uncertainty=(
                 input_measurement.err_ra.to_value("deg")
@@ -175,20 +211,18 @@ class LightcurveDBOutput(SourceOutput):
                 if input_measurement.err_flux is not None
                 else 0.0
             ),
-            extra={
-                "map_id": (
-                    input_measurement.map_id
-                    if hasattr(input_measurement, "map_id")
-                    else mapcat_id
-                ),
-            },
+            extra=MeasurementMetadata(
+                flags=[str(f) for f in input_measurement.flags],
+                **({"map_id": str(map_id)} if map_id is not None else {}),
+            ),
+            flags=flag_mask(input_measurement.flags),
         )
 
         cutout = (
             Cutout(
                 data=input_measurement.thumbnail.tolist(),
                 time=(
-                    input_measurement.observation_mean_time.to_datetime()
+                    input_measurement.observation_mean_time.to_datetime(timezone=UTC)
                     if input_measurement.observation_mean_time is not None
                     else (
                         map_time.to_datetime(timezone=timezone.utc)
@@ -201,9 +235,10 @@ class LightcurveDBOutput(SourceOutput):
                     if input_measurement.flux is not None
                     else "Jy"
                 ),
-                frequency=90,
-                module="i1",
+                frequency=frequency,
+                module=module,
                 source_id=source_id,
+                flags=fm.flags,
             )
             if input_measurement.thumbnail is not None
             else None
@@ -237,12 +272,43 @@ class LightcurveDBOutput(SourceOutput):
 
         return flux_measurements, cutouts
 
+    async def _create_missing_instruments(
+        self, backend, flux_measurements: list[FluxMeasurement]
+    ) -> None:
+        """
+        Create the lightcurvedb instruments (frequency, module) of the
+        measurements that are not in the instruments table. Each flux row
+        must refer to a registered instrument.
+        """
+        for frequency, module in sorted(
+            {(fm.frequency, fm.module) for fm in flux_measurements}
+        ):
+            try:
+                await backend.instruments.get(frequency=frequency, module=module)
+            except InstrumentNotFoundException:
+                await backend.instruments.create(
+                    Instrument(
+                        frequency=frequency,
+                        module=module,
+                        telescope=self.telescope,
+                        instrument=self.instrument,
+                        details={"created_by": "sotrplib"},
+                    )
+                )
+                await self.log.ainfo(
+                    "lightcurvedb.output.created_instrument",
+                    frequency=frequency,
+                    module=module,
+                )
+
     async def _upload_sources(
         self,
         flux_measurements: list[FluxMeasurement],
         cutouts: list[Cutout],
     ) -> int:
         async with self.settings.backend as backend:
+            if self.create_instruments:
+                await self._create_missing_instruments(backend, flux_measurements)
             # create_batch() doesn't return the created IDs (neither the
             # postgres nor the parquet backend implementation does, despite
             # _upload_sources previously assuming otherwise) -- use each
@@ -291,6 +357,10 @@ class LightcurveDBOutput(SourceOutput):
         pointing_sources: list[MeasuredSource] = [],  # for compatibility
         injected_sources: list[SimulatedSource] = [],  # for compatibility
     ):
+        n_input = len(forced_photometry_candidates)
+        forced_photometry_candidates = self.flag_filter.apply(
+            forced_photometry_candidates
+        )
         total_uploads = len(forced_photometry_candidates)
 
         successful_uploads = asyncio.run(
@@ -305,4 +375,5 @@ class LightcurveDBOutput(SourceOutput):
             "lightcurvedb.output.completed",
             successful_uploads=successful_uploads,
             total_uploads=total_uploads,
+            excluded_by_flags=n_input - total_uploads,
         )

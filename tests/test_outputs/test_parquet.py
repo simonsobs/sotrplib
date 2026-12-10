@@ -1,0 +1,229 @@
+"""
+Tests the parquet output backend.
+"""
+
+import asyncio
+from io import BytesIO
+from uuid import UUID
+
+import pandas as pd
+import pytest
+import uuid7
+from astropy.time import TimezoneInfo
+from lightcurvedb.storage.parquet.flux import PandasFluxMeasurementStorage
+
+from sotrplib.flags import (
+    FLAG_BITS,
+    BlindSearchFlag,
+    FlagFilter,
+    ForcedPhotometryFlag,
+    MapFlag,
+    flag_mask,
+)
+from sotrplib.outputs.parquet import ParquetOutput
+from sotrplib.sifter.core import SifterResult
+
+from .helpers import make_candidate
+
+UTC = TimezoneInfo(tzname="utc")
+
+
+def parquet_source_ids(frame):
+    # Depending on the Pandas/PyArrow versions, UUIDs round-trip as UUIDs or bytes.
+    return [
+        UUID(bytes=value) if isinstance(value, bytes) else value
+        for value in frame["source_id"]
+    ]
+
+
+@pytest.fixture
+def candidate():
+    return make_candidate(uuid7.create(), flux_mjy=42.0, with_thumbnail=True)
+
+
+@pytest.fixture
+def output(tmp_path):
+    return ParquetOutput(directory=tmp_path)
+
+
+def test_create_sources_deduplicates_crossmatches(output, candidate):
+    sources = output.create_sources([candidate, candidate.model_copy()])
+
+    assert len(sources) == 1
+    assert sources.iloc[0]["source_id"] == candidate.crossmatches[0].catalog_idx
+    assert sources.iloc[0]["name"] == "TestSource"
+    assert sources.iloc[0]["ra"] == pytest.approx(10.1)
+    assert sources.iloc[0]["dec"] == pytest.approx(5.1)
+
+
+def test_output_preserves_mixed_catalog_ids(tmp_path, output, candidate):
+    registered = candidate.model_copy(deep=True)
+    registered.catalog_name = registered.crossmatches[0].catalog_name = "registered"
+    registered.source_id = registered.crossmatches[0].source_id = "ACT entry"
+    registered.crossmatches[0].catalog_idx = "ACT entry"
+    registered.measurement_id = uuid7.create()
+    output.output([candidate, registered], SifterResult([], [], []), "mixed")
+
+    for product in ("sources", "lightcurves", "cutouts"):
+        rows = pd.read_parquet(tmp_path / f"mixed_{product}.parquet")
+        assert rows["source_id"].tolist() == [
+            str(candidate.crossmatches[0].catalog_idx),
+            "ACT entry",
+        ]
+
+
+@pytest.mark.parametrize("with_optional_fields", [True, False])
+def test_create_lightcurve(output, candidate, with_optional_fields):
+    if not with_optional_fields:
+        candidate.err_ra = candidate.err_dec = candidate.err_flux = None
+        candidate.observation_mean_time = None
+    map_id = uuid7.create()
+
+    lightcurve = output.create_lightcurves([candidate], map_id=map_id)
+
+    assert len(lightcurve) == 1
+    row = lightcurve.iloc[0]
+    assert row["measurement_id"] == candidate.measurement_id
+    assert row["map_id"] == map_id
+    assert row["flux"] == pytest.approx(42.0)
+    if with_optional_fields:
+        assert row["ra_uncertainty"] == pytest.approx(0.001)
+        assert row["dec_uncertainty"] == pytest.approx(0.002)
+        assert row["flux_err"] == pytest.approx(1.0)
+        assert row["time"] == candidate.observation_mean_time.to_datetime(timezone=UTC)
+    else:
+        assert (
+            row[["ra_uncertainty", "dec_uncertainty", "flux_err", "time"]].isna().all()
+        )
+
+
+@pytest.mark.parametrize("include_noise", [False, True])
+def test_create_sifter_lightcurve_filters_noise(output, candidate, include_noise):
+    transient = candidate.model_copy(update={"measurement_id": uuid7.create()})
+    noise = candidate.model_copy(update={"measurement_id": uuid7.create()})
+    sifter_result = SifterResult([candidate], [transient], [noise])
+    output.output_noise_candidates = include_noise
+
+    lightcurve = output.create_sifter_lightcurves(sifter_result, map_id=None)
+
+    expected_ids = [candidate.measurement_id, transient.measurement_id]
+    if include_noise:
+        expected_ids.append(noise.measurement_id)
+    assert lightcurve["measurement_id"].tolist() == expected_ids
+
+
+@pytest.mark.parametrize("populated", [True, False])
+def test_output_writes_parquet_files(tmp_path, output, candidate, populated):
+    map_id = uuid7.create()
+    forced = [candidate] if populated else []
+    transient = candidate.model_copy(
+        update={"measurement_id": uuid7.create(), "flags": []}, deep=True
+    )
+    transient.add_flag(ForcedPhotometryFlag(code="wide_fit"))
+    sifted = [transient] if populated else []
+    output.output(
+        forced_photometry_candidates=forced,
+        sifter_result=SifterResult([], sifted, []),
+        map_name="test_map",
+        mapcat_id=map_id,
+    )
+
+    sources = pd.read_parquet(tmp_path / f"{map_id}_sources.parquet")
+    lightcurve = pd.read_parquet(tmp_path / f"{map_id}_lightcurves.parquet")
+    cutouts = pd.read_parquet(tmp_path / f"{map_id}_cutouts.parquet")
+    assert len(sources) == len(cutouts) == len(forced)
+    assert len(lightcurve) == len(forced) + len(sifted)
+    for frame in (lightcurve, cutouts):
+        for column in ("flags", "flag_overrides"):
+            assert frame[column].dtype == "uint32"
+        assert frame["flag_overrides"].eq(0).all()
+    if populated:
+        source_id = candidate.crossmatches[0].catalog_idx
+        assert parquet_source_ids(sources) == [source_id]
+        assert parquet_source_ids(lightcurve) == [source_id, source_id]
+        assert parquet_source_ids(cutouts) == [source_id]
+        assert lightcurve.iloc[0]["flux"] == pytest.approx(42.0)
+        assert lightcurve.iloc[0]["extra"] is None
+        assert list(lightcurve.iloc[1]["extra"]["flags"]) == ["forced.wide_fit"]
+        ## wide_fit is WARNING: no bit
+        assert lightcurve["flags"].tolist() == [0, 0]
+        assert cutouts.iloc[0]["flags"] == 0
+        assert cutouts.iloc[0]["measurement_id"] == lightcurve.iloc[0]["measurement_id"]
+        assert cutouts.iloc[0]["units"] == "mJy"
+
+
+def test_lightcurves_have_flags_in_extra(tmp_path, output, candidate):
+    candidate.add_flag(ForcedPhotometryFlag(code="nearby_source"))
+    map_id = uuid7.create()
+    output.output(
+        forced_photometry_candidates=[candidate],
+        sifter_result=SifterResult([], [], []),
+        map_name="test_map",
+        mapcat_id=map_id,
+    )
+    lightcurve = pd.read_parquet(tmp_path / f"{map_id}_lightcurves.parquet")
+    assert list(lightcurve.iloc[0]["extra"]["flags"]) == ["forced.nearby_source"]
+    ## an INFO flag sets no bit
+    assert lightcurve.iloc[0]["flags"] == 0
+
+
+def test_flag_mask_in_lightcurves_and_cutouts(tmp_path, output, candidate):
+    candidate.add_flag(ForcedPhotometryFlag(code="poor_fit"))
+    candidate.add_flag(MapFlag(code="no_hits"))
+    map_id = uuid7.create()
+    output.output(
+        forced_photometry_candidates=[candidate],
+        sifter_result=SifterResult([], [], []),
+        map_name="test_map",
+        mapcat_id=map_id,
+    )
+    expected = flag_mask(candidate.flags)
+    assert expected == (1 << FLAG_BITS["forced.poor_fit"]) | 1
+    for table in ("lightcurves", "cutouts"):
+        frame = pd.read_parquet(tmp_path / f"{map_id}_{table}.parquet")
+        assert frame.iloc[0]["flags"] == expected
+
+
+def test_flag_filter_applies_to_all_tables(tmp_path, candidate):
+    output = ParquetOutput(
+        directory=tmp_path,
+        flag_filter=FlagFilter(exclude_flags=["forced.wide_fit", "blind.flare"]),
+    )
+    excluded = candidate.model_copy(
+        update={"measurement_id": uuid7.create(), "source_id": "Excluded"},
+        deep=True,
+    )
+    excluded.add_flag(ForcedPhotometryFlag(code="wide_fit"))
+    flare = candidate.model_copy(update={"measurement_id": uuid7.create()}, deep=True)
+    flare.add_flag(BlindSearchFlag(code="flare"))
+    map_id = uuid7.create()
+    output.output(
+        forced_photometry_candidates=[candidate, excluded],
+        sifter_result=SifterResult([], [flare], []),
+        map_name="test_map",
+        mapcat_id=map_id,
+    )
+    sources = pd.read_parquet(tmp_path / f"{map_id}_sources.parquet")
+    lightcurve = pd.read_parquet(tmp_path / f"{map_id}_lightcurves.parquet")
+    cutouts = pd.read_parquet(tmp_path / f"{map_id}_cutouts.parquet")
+    assert len(lightcurve) == len(cutouts) == 1
+    source_id = candidate.crossmatches[0].catalog_idx
+    for frame in (sources, lightcurve, cutouts):
+        assert parquet_source_ids(frame) == [source_id]
+
+
+def test_fully_filtered_lightcurve_can_be_ingested(tmp_path, candidate):
+    candidate.add_flag(MapFlag(code="pointing_residuals_high"))
+    output = ParquetOutput(
+        directory=tmp_path, flag_filter=FlagFilter(exclude_severity="BAD")
+    )
+    output.output(
+        forced_photometry_candidates=[candidate],
+        sifter_result=SifterResult([], [], []),
+        map_name="filtered",
+    )
+
+    path = tmp_path / "filtered_lightcurves.parquet"
+    assert pd.read_parquet(path).empty
+    storage = PandasFluxMeasurementStorage(tmp_path / "ingested")
+    asyncio.run(storage.ingest_dataframe(BytesIO(path.read_bytes())))

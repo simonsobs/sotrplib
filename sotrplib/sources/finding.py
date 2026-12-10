@@ -6,12 +6,14 @@ from astropydantic import AstroPydanticQuantity
 from numpydantic import NDArray
 from photutils import segmentation as pseg
 from pixell.enmap import ndmap
+from scipy.spatial import cKDTree
 from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 
 from sotrplib.maps.core import ProcessableMap
+from sotrplib.maps.utils import sample_map
 from sotrplib.sources.sources import MeasuredSource
-from sotrplib.utils.utils import get_frequency
+from sotrplib.utils.utils import SIGMA_TO_FWHM, get_frequency
 
 """
 Source finding routines from spt3g_software.
@@ -77,6 +79,23 @@ def get_source_observation_time(
     return extracted_sources
 
 
+def select_isolated_peaks(
+    x: np.ndarray, y: np.ndarray, radius: np.ndarray
+) -> np.ndarray:
+    """
+    Return a boolean mask of the peaks to keep. The peaks are in priority
+    order. Peak j is kept if no kept peak before it is within radius[j]
+    pixels.
+    """
+    xy = np.column_stack([x, y])
+    neighbours = cKDTree(xy).query_ball_point(xy, r=radius)
+    keep = np.zeros(len(xy), dtype=bool)
+    for j, nb in enumerate(neighbours):
+        # Peaks after j are not kept yet, so only earlier peaks count.
+        keep[j] = not keep[nb].any()
+    return keep
+
+
 def extract_sources(
     inmap: ProcessableMap,
     nsigma: float = 5.0,
@@ -126,11 +145,17 @@ def extract_sources(
 
     # Get rms in map if not supplied
     if maprms is None:
-        maprms = np.asarray(inmap.flux / inmap.snr)
-        maprms *= pixel_mask
+        with np.errstate(divide="ignore", invalid="ignore"):
+            maprms = inmap.flux / inmap.snr
+            maprms *= pixel_mask
         log.bind(map_rms="flux/snr map")
     else:
         log.bind(map_rms=maprms)
+
+    if np.ndim(maprms) == 0:
+        maprms = float(maprms)
+    else:
+        maprms = ndmap(maprms, inmap.flux.wcs)
 
     # Find peaks
     peaks = find_using_photutils(
@@ -162,20 +187,14 @@ def extract_sources(
     else:
         minrad_pix_all = np.full(npeaks, minrad_pix[0])
 
-    output_struct = {}
-    for j in range(npeaks):
-        if output_struct:
-            prev_x = np.array([src["xpeak"] for src in output_struct.values()])
-            prev_y = np.array([src["ypeak"] for src in output_struct.values()])
-            distpix = np.sqrt(
-                (prev_x - peaks["xcen"][j]) ** 2 + (prev_y - peaks["ycen"][j]) ** 2
-            )
-            close_idx = np.where(distpix <= minrad_pix_all[j])[0]
-            if len(close_idx) > 0:
-                # npeaks sorted by snr.
-                # if it's already associated with a source, skip it
-                continue
+    keep = select_isolated_peaks(
+        np.asarray(peaks["xcen"], dtype=float),
+        np.asarray(peaks["ycen"], dtype=float),
+        minrad_pix_all,
+    )
 
+    output_struct = {}
+    for j in np.flatnonzero(keep):
         k = len(output_struct)
         output_struct[k] = {
             "xpeak": peaks["xcen"][j],
@@ -199,7 +218,9 @@ def extract_sources(
     # Post-processing
     output_struct = get_source_sky_positions(output_struct, inmap.flux)
     output_struct = get_source_observation_time(output_struct, inmap)
-    output_data = convert_outstruct_to_measured_source_objects(output_struct, inmap)
+    output_data = convert_outstruct_to_measured_source_objects(
+        output_struct, inmap, maprms=maprms
+    )
     log.info("extract_sources.output_dict_finalized")
 
     return output_data
@@ -208,6 +229,8 @@ def extract_sources(
 def convert_outstruct_to_measured_source_objects(
     output_struct: dict,
     inmap: ProcessableMap | None = None,
+    *,
+    maprms: ndmap | float | None = None,
 ) -> list[MeasuredSource]:
     """
     Convert the output dictionary from extract_sources to MeasuredSource objects.
@@ -219,9 +242,23 @@ def convert_outstruct_to_measured_source_objects(
         ms.frequency = get_frequency(inmap.frequency) if inmap else None
         ms.instrument = inmap.instrument if inmap else None
         ms.array = inmap.array if inmap else None
+        if inmap is not None:
+            ms.set_map(inmap)
         ms.flux = struct["peakval"]
         ms.err_flux = struct["peakval"] / struct["peaksig"]
-        ms.snr = struct["peaksig"]
+        if inmap is not None:
+            position = (ms.dec.to_value(u.rad), ms.ra.to_value(u.rad))
+            flux = sample_map(inmap.flux, position)
+            if flux is not None:
+                ms.flux = flux * inmap.flux_units
+
+            if isinstance(maprms, ndmap):
+                noise = sample_map(maprms, position, mode="spline_or_nn", positive=True)
+            else:
+                noise = maprms
+            if noise is not None and np.isfinite(noise) and noise > 0:
+                ms.err_flux = noise * inmap.flux_units
+        ms.snr = (ms.flux / ms.err_flux).to_value(u.dimensionless_unscaled)
 
         sigma_maj = struct["semimajor_sigma"]
         sigma_min = struct["semiminor_sigma"]
@@ -234,10 +271,8 @@ def convert_outstruct_to_measured_source_objects(
         )
         ms.err_ra = sigma_ra
         ms.err_dec = sigma_dec
-        # convert to FWHM
-        k = 2.0 * np.sqrt(2.0 * np.log(2.0))  # ≈ 2.354820045
-        ms.fwhm_ra = k * sigma_ra
-        ms.fwhm_dec = k * sigma_dec
+        ms.fwhm_ra = SIGMA_TO_FWHM * sigma_ra
+        ms.fwhm_dec = SIGMA_TO_FWHM * sigma_dec
 
         outlist.append(ms)
 
@@ -345,7 +380,7 @@ def find_using_photutils(
     cat = pseg.SourceCatalog(
         Tmap,
         img,
-        error=signoise,
+        error=np.broadcast_to(signoise, Tmap.shape),
         apermask_method="correct",
         kron_params=(2.5, 1.0),
     )
@@ -358,14 +393,17 @@ def find_using_photutils(
     for k, v in default_keys.items():
         if v is not None:
             tbl.rename_column(v, k)
-    tbl.sort("maxvals", reverse=True)
 
     ## photutils seems to return nan sometimes
     mask = ~np.isnan(tbl["xcen"]) & ~np.isnan(tbl["ycen"])
     # only compute indices for valid entries
     tbl = tbl[mask]
     ix, iy = [np.floor(tbl[k] + 0.5).astype(int) for k in ("xcen", "ycen")]
-    tbl["sigvals"] = Tmap[iy, ix] / signoise[iy, ix]
+    pixel_noise = signoise if np.ndim(signoise) == 0 else signoise[iy, ix]
+    tbl["sigvals"] = Tmap[iy, ix] / pixel_noise
+    ## ignore nan or inf significance
+    tbl = tbl[np.isfinite(tbl["sigvals"])]
+    tbl.sort("sigvals", reverse=True)
 
     # populate output dictionary
     groups["n_detected"] = len(tbl)

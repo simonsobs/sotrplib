@@ -47,6 +47,16 @@ class SOCat(SourceCatalog):
             "socat.initialized",
         )
 
+    def __getstate__(self):
+        # Each process opens its catalog client from the shared environment settings.
+        state = self.__dict__.copy()
+        del state["catalog"]
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self.catalog = SOCatClientSettings().client
+
     def add_sources(self, sources: list[RegisteredSource], monitored: bool = True):
         for source in sources:
             self.catalog.create_source(
@@ -73,9 +83,12 @@ class SOCat(SourceCatalog):
 
         if t is None:
             self.log.warning("socat.get_sources_in_box.no_eval_time")
-            source_generators = self.catalog.get_box_fixed(
-                lower_left=sky_box[0], upper_right=sky_box[1]
-            )
+            source_generators = [
+                SourceGenerator(source)
+                for source in self.catalog.get_box_fixed(
+                    lower_left=sky_box[0], upper_right=sky_box[1]
+                )
+            ]
         else:
             source_generators = self.catalog.get_box(
                 lower_left=sky_box[0],
@@ -137,12 +150,20 @@ class SOCat(SourceCatalog):
             t_max = None
 
         # Get sources within the map's sky box and a padded time range around the observation.
-        source_generators = self.catalog.get_box(
-            lower_left=input_map.sky_box[0],
-            upper_right=input_map.sky_box[1],
-            t_min=t_min,
-            t_max=t_max,
-        )
+        if t_min is None or t_max is None:
+            source_generators = [
+                SourceGenerator(source)
+                for source in self.catalog.get_box_fixed(
+                    lower_left=input_map.sky_box[0], upper_right=input_map.sky_box[1]
+                )
+            ]
+        else:
+            source_generators = self.catalog.get_box(
+                lower_left=input_map.sky_box[0],
+                upper_right=input_map.sky_box[1],
+                t_min=t_min,
+                t_max=t_max,
+            )
         if monitored:
             source_generators = [sg for sg in source_generators if sg.source.monitored]
 
@@ -202,66 +223,20 @@ class SOCat(SourceCatalog):
         Grabs the sources and filter them to
         return only ones within the map region.
         """
-        obs_time = (
-            Time(input_map.observation_time)
-            if input_map.observation_time is not None
-            else None
-        )
-        t_min = (
-            Time(input_map.observation_start) - _TIME_RANGE_PADDING
-            if input_map.observation_start is not None
-            else None
-        )
-        t_max = (
-            Time(input_map.observation_end) + _TIME_RANGE_PADDING
-            if input_map.observation_end is not None
-            else None
-        )
-        log = self.log.bind(
-            func="socat.forced_photometry_sources",
-            obs_time=obs_time,
-            t_min=t_min,
-            t_max=t_max,
-            flux_lower_limit=flux_lower_limit,
-        )
-
-        if t_min is None or t_max is None:
-            log.warning(
-                "socat.forced_photometry_sources.invalid_time_range",
-                mapcat_id=input_map.mapcat_id,
-            )
-            sources = [
-                self.sg_to_registered(sg, obs_time)
-                for sg in self.catalog.get_box_fixed(minimum_flux=flux_lower_limit)
-            ]
-        else:
-            log.info("socat.forced_photometry_sources.retrieving_sources_with_sso")
-            candidates = self.get_sources_in_map(input_map, monitored=True)
-            sources = [
-                s
-                for s in candidates
-                if s is not None
-                and (s.flux is not None or flux_lower_limit is None)
-                and (flux_lower_limit is None or s.flux >= flux_lower_limit)
-            ]
-
-        log.info("socat.forced_photometry_sources", n_sources=len(sources))
-        if not sources:
-            return []
-
-        coords = SkyCoord(ra=[s.ra for s in sources], dec=[s.dec for s in sources])
-        inside, _ = input_map.filter_sources(coords)
-        if not np.any(inside):
-            log.warning(
-                "socat.forced_photometry_sources.no_sources_in_map",
-                n_sources=len(sources),
-                mapcat_id=input_map.mapcat_id,
-                wcs=input_map.flux.wcs,
-            )
-        return [sources[i] for i in range(len(sources)) if inside[i]]
+        candidates = self.get_sources_in_map(input_map, monitored=True)
+        if flux_lower_limit is None:
+            return candidates
+        return [
+            source
+            for source in candidates
+            if source.flux is not None and source.flux >= flux_lower_limit
+        ]
 
     def source_by_id(self, id) -> RegisteredSource:
-        return self._fixed_to_registered(self.catalog.get_source(source_id=id))
+        source = self.catalog.get_source(source_id=id)
+        if source is None:
+            raise KeyError(id)
+        return self._sg_to_registered(SourceGenerator(source), None)
 
     def crossmatch(
         self,
@@ -310,7 +285,7 @@ class SOCat(SourceCatalog):
                 err_flux=s.err_flux,
                 frequency=s.frequency,
                 catalog_name=s.catalog_name,
-                catalog_idx=s.source_id,
+                catalog_idx=s.crossmatches[0].catalog_idx,
                 alternate_names=s.alternate_names,
                 ra=s.ra,
                 dec=s.dec,
@@ -320,7 +295,7 @@ class SOCat(SourceCatalog):
         ]
 
     def _sg_to_registered(
-        self, sg: SourceGenerator, t: Time
+        self, sg: SourceGenerator, t: Time | None
     ) -> RegisteredSource | None:
         """
         Convert an socat SourceGenerator output to a RegisteredSource, querying at time t.
@@ -330,7 +305,10 @@ class SOCat(SourceCatalog):
         """
         try:
             is_sso = isinstance(sg.source, SolarSystemObject)
-            position, flux = sg.at_time(t=t)
+            if t is None and not is_sso:
+                position, flux = sg.source.position, sg.source.flux
+            else:
+                position, flux = sg.at_time(t=t)
         except (AttributeError, ValueError):
             return None
         ## couple lines to get source type.
@@ -347,12 +325,15 @@ class SOCat(SourceCatalog):
             ra=position.ra,
             dec=position.dec,
             flux=flux,
-            source_id=sg.source.name,
+            source_id=sg.source.name or catalog_idx,
+            catalog_name="socat",
             source_type=source_type,
             observation_mean_time=t,
             crossmatches=[
                 CrossMatch(
-                    source_id=sg.source.name,
+                    source_id=sg.source.name or catalog_idx,
+                    ra=position.ra,
+                    dec=position.dec,
                     source_type=source_type,
                     probability=1.0,
                     angular_separation=0.0 * u.deg,

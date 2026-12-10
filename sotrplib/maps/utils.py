@@ -10,6 +10,49 @@ type Box = np.ndarray[
 ]  # shape (2,2): [[dec_min, ra_max],[dec_max, ra_min]] in radians
 
 
+def sample_map(
+    skymap: enmap.ndmap,
+    position: tuple[float, float],
+    *,
+    mode: Literal["spline", "spline_or_nn", "nn"] = "spline",
+    divisor: enmap.ndmap | None = None,
+    positive: bool = False,
+) -> float | None:
+    """Sample a map or pixelwise ratio at (Dec, RA) in radians."""
+    coords = np.asarray(position)[:, None]
+    if not np.all(np.isfinite(coords)):
+        return None
+
+    methods = ("spline", "nn") if mode == "spline_or_nn" else (mode,)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for method in methods:
+            if method == "nn":
+                value = skymap.at(coords, mode="nn")[0]
+                if divisor is not None:
+                    value = value / divisor.at(coords, mode="nn")[0]
+            else:
+                pixel = skymap.sky2pix(position)
+                if not np.all(np.isfinite(pixel)):
+                    continue
+                y, x = np.rint(pixel).astype(int)
+                # Pixell prefilters the entire input to a cubic spline.
+                half = 8
+                ny, nx = skymap.shape[-2:]
+                if not (half <= y < ny - half and half <= x < nx - half):
+                    continue
+                section = (slice(y - half, y + half + 1), slice(x - half, x + half + 1))
+                patch = skymap[section]
+                if divisor is not None:
+                    patch = patch / divisor[section]
+                if not np.all(np.isfinite(patch)) or (positive and np.any(patch <= 0)):
+                    continue
+                value = patch.at(coords, mode="spline", order=3)[0]
+
+            if np.isfinite(value) and (not positive or value > 0):
+                return float(value)
+    return None
+
+
 def skycoord_box_to_enmap_box(sky_box: tuple[SkyCoord, SkyCoord]) -> Box:
     """Convert a ``(lower_left, upper_right)`` SkyCoord box to a pixell enmap box.
     Convert to ICRS frame to use internally.

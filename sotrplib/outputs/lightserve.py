@@ -4,17 +4,21 @@ Output data directly to lightserve.
 
 import httpx
 import uuid7
+from astropy.time import TimezoneInfo
 from lightcurvedb.models.cutout import Cutout
-from lightcurvedb.models.flux import FluxMeasurement
+from lightcurvedb.models.flux import FluxMeasurement, MeasurementMetadata
 from soauth.toolkit.client import SOAuth
 from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 
+from sotrplib.flags import FlagFilter, flag_mask
 from sotrplib.sifter.core import SifterResult
 from sotrplib.sims.sim_sources import SimulatedSource
 from sotrplib.sources.sources import MeasuredSource
 
 from .core import SourceOutput
+
+UTC = TimezoneInfo(tzname="utc")
 
 
 class LightServeOutput(SourceOutput):
@@ -28,9 +32,11 @@ class LightServeOutput(SourceOutput):
         hostname: str,
         token_tag: str | None = None,
         identity_server: str | None = None,
+        flag_filter: FlagFilter | None = None,
         log: FilteringBoundLogger | None = None,
     ):
         self.hostname = hostname
+        self.flag_filter = flag_filter or FlagFilter()
         self.token_tag = token_tag
         self.identity_server = identity_server
         self.log = log or get_logger()
@@ -60,15 +66,19 @@ class LightServeOutput(SourceOutput):
         total_uploads = 0
 
         source_translations = client.get("/sources/").json()
-        # socat_id comes back from JSON as a plain string (UUIDs serialize
-        # to strings), so normalize both sides of the lookup to str() --
-        # source.crossmatches[0].catalog_idx may be a real uuid.UUID object
-        # depending on which crossmatch mechanism produced it.
         socat_to_internal = {
-            str(st["socat_id"]): st["source_id"] for st in source_translations
+            st["socat_id"]: st["source_id"]
+            for st in source_translations
+            if st.get("socat_id") is not None
         }
+        # A native source UUID takes precedence over another row's external alias.
+        socat_to_internal.update(
+            (st["source_id"], st["source_id"]) for st in source_translations
+        )
 
-        for source in forced_photometry_candidates + sifter_result.source_candidates:
+        for source in self.flag_filter.apply(
+            forced_photometry_candidates + sifter_result.source_candidates
+        ):
             if not source.crossmatches:
                 self.log.warning(
                     "lightserve.output.skipping_source_no_crossmatch",
@@ -85,12 +95,20 @@ class LightServeOutput(SourceOutput):
                 )
                 continue
 
+            catalog_id = source.crossmatches[0].catalog_idx
+            source_id = socat_to_internal.get(str(catalog_id))
+            if source_id is None:
+                self.log.warning(
+                    "lightserve.output.skipping_source_not_registered",
+                    catalog_id=catalog_id,
+                )
+                continue
             fm = FluxMeasurement(
                 measurement_id=uuid7.create(),
                 frequency=90,
                 module="i1",
-                source_id=socat_to_internal[str(source.crossmatches[0].catalog_idx)],
-                time=source.observation_mean_time.to_datetime(),
+                source_id=source_id,
+                time=source.observation_mean_time.to_datetime(timezone=UTC),
                 ra=source.ra.to_value("deg"),
                 dec=source.dec.to_value("deg"),
                 ra_uncertainty=(
@@ -107,18 +125,19 @@ class LightServeOutput(SourceOutput):
                     if source.err_flux is not None
                     else 0.0
                 ),
-                extra={
-                    "map_id": mapcat_id,
-                },
+                extra=MeasurementMetadata(flags=[str(f) for f in source.flags]),
+                flags=flag_mask(source.flags),
             ).model_dump_json()
 
             cut = (
                 Cutout(
+                    source_id=source_id,
                     data=source.thumbnail.tolist(),
-                    time=source.observation_mean_time.to_datetime(),
+                    time=source.observation_mean_time.to_datetime(timezone=UTC),
                     units=source.thumbnail_unit.to_string(),
                     frequency=90,
                     module="i1",
+                    flags=flag_mask(source.flags),
                 ).model_dump_json()
                 if source.thumbnail is not None
                 else "null"

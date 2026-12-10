@@ -1,19 +1,45 @@
+import datetime
+
 import numpy as np
 from astropy.time import Time, TimeDelta
-from mapcat.toolkit import update_sky_coverage
+from lightcurvedb.toolkit.maps import update_sky_coverage
 
 from sotrplib.maps.database import FluxMapReader, RhoKappaMapReader
-from sotrplib.sources.stacking import Stacker
+from sotrplib.sources.stacking import InverseVarianceStacking, LinearBinning, Stacker
 
 
-def test_stacker(database_sessionmaker, create_test_maps):
+def check_stacked_peaks(stacked):
+    """Each test source has unit flux, so each stack should peak near 1."""
+    assert len(stacked) == 3
+    for per_source in stacked:
+        assert len(per_source) == 1
+        (stack,) = per_source
+        assert stack.n_stamps > 0, "every stamp of a source was dropped"
+        assert np.all(stack.ivar > 0)
+        assert 0.95 <= np.amax(stack.flux) <= 1.1
+
+
+def bins_around_stamps(stacker, sources, step=None):
+    """
+    Bins covering every stamp time, padded by a day on each side.
+
+    The simulated time maps are written in absolute unix time and the reader
+    then adds the observation start again, so the stamp times are not in the
+    reader's start/end range. Build the bins from the stamp times instead.
+    """
+    times = [t for s in stacker.stamp(sources) for t in s.times]
+    start = min(times) - datetime.timedelta(days=1)
+    end = max(times) + datetime.timedelta(days=1)
+    return LinearBinning(start=start, end=end, step=step or (end - start))
+
+
+def test_stacker(map_catalog, create_test_maps):
     d1tables, sources = create_test_maps
 
-    with database_sessionmaker() as session:
-        session.add_all(d1tables)
-        session.commit()
+    for dmap in d1tables:
+        map_catalog.call(map_catalog.backend.maps.create, dmap)
 
-    update_sky_coverage.core(session=database_sessionmaker, convention="standard")
+    update_sky_coverage.core(map_catalog)
 
     end_time = Time("2025-01-10T00:00:00", scale="utc")
     start_time = end_time - TimeDelta(11, format="jd")
@@ -29,13 +55,8 @@ def test_stacker(database_sessionmaker, create_test_maps):
     )
 
     stacker = Stacker(reader=db_reader)
-    Stamps = stacker.stamp(sources)
-    for i in range(3):
-        simple_stack = np.sum(
-            Stamps[i].flux_stamps / np.square(Stamps[i].ivar_stamps), axis=0
-        ) / np.sum(1 / np.square(Stamps[i].ivar_stamps), axis=0)
-        assert np.amax(simple_stack) <= 1.1
-        assert np.amax(simple_stack) >= 0.95
+    one_bin = bins_around_stamps(stacker, sources)
+    check_stacked_peaks(stacker.stack(sources, InverseVarianceStacking(), one_bin))
 
     db_reader = FluxMapReader(
         number_to_read=None,
@@ -48,17 +69,23 @@ def test_stacker(database_sessionmaker, create_test_maps):
     )
 
     stacker = Stacker(reader=db_reader)
-    Stamps = stacker.stamp(sources)
-    for i in range(3):
-        simple_stack = np.sum(
-            Stamps[i].flux_stamps / np.square(Stamps[i].ivar_stamps), axis=0
-        ) / np.sum(1 / np.square(Stamps[i].ivar_stamps), axis=0)
-        assert np.amax(simple_stack) <= 1.1
-        assert np.amax(simple_stack) >= 0.95
+    one_bin = bins_around_stamps(stacker, sources)
+    check_stacked_peaks(stacker.stack(sources, InverseVarianceStacking(), one_bin))
 
+    Stamps = stacker.stamps
     for i in range(10):
+        assert isinstance(Stamps[0].times[i], datetime.datetime)
         assert np.isclose(
-            Stamps[0].times[i] - start_time.unix,
+            Stamps[0].times[i].timestamp() - start_time.unix,
             float(Time(d1tables[0].ctime).unix),
             rtol=1e-3,
         )
+
+    # Daily bins: every map lands in exactly one bin, and every source has
+    # the same number of bins.
+    daily = bins_around_stamps(stacker, sources, step=datetime.timedelta(days=1))
+    light_curves = stacker.stack(sources, InverseVarianceStacking(), daily)
+    n_bins = len(daily.edges()) - 1
+    for light_curve in light_curves:
+        assert len(light_curve) == n_bins
+        assert sum(s.n_stamps for s in light_curve) == len(Stamps[0].times)

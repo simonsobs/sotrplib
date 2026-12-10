@@ -1,9 +1,10 @@
 import numpy as np
+import pytest
 from astropy import units as u
 from astropy.coordinates import SkyCoord
-from mapcat.pointing.base import PointingModelStats
-from mapcat.pointing.poly import PolynomialPointingModel
+from lightcurvedb.models.pointing import PointingModelStats, PolynomialPointingModel
 
+from sotrplib.flags import Severity
 from sotrplib.maps.pointing import ConstantPointingOffset, PolynomialPointingOffset
 from sotrplib.source_catalog.core import RegisteredSourceCatalog
 from sotrplib.sources.force import (
@@ -17,7 +18,6 @@ def test_median_residual_empty(map_with_single_source):
     input_map, sources = map_with_single_source
     forced_photometry = TwoDGaussianFitter(
         mode="lmfit",
-        flux_limit_centroid=0.1 * u.Jy,
         reproject_thumbnails=False,
         thumbnail_half_width=10.0 * u.arcmin,
     )
@@ -43,7 +43,6 @@ def test_median_residual_notenough_sources(map_with_single_source):
     input_map, sources = map_with_single_source
     forced_photometry = TwoDGaussianFitter(
         mode="lmfit",
-        flux_limit_centroid=0.1 * u.Jy,
         reproject_thumbnails=False,
         thumbnail_half_width=10.0 * u.arcmin,
     )
@@ -219,3 +218,64 @@ def test_mean_residual(map_with_sources):
         new_pos = pointing_model.predict(new_pos)
         assert abs(old_pos.ra - new_pos.ra) < 0.25 * u.arcmin
         assert abs(old_pos.dec - new_pos.dec) < 0.25 * u.arcmin
+
+
+def _scattered_sources(scatter_arcmin, n=30, seed=1):
+    rng = np.random.default_rng(seed)
+    ras = rng.uniform(18.0, 22.0, n)
+    decs = rng.uniform(-3.0, 1.0, n)
+    scatter = (scatter_arcmin * u.arcmin).to_value(u.deg)
+    return [
+        _make_source(
+            ra,
+            dec,
+            0.01 + rng.normal(0, scatter),
+            -0.02 + rng.normal(0, scatter),
+            snr=20.0,
+        )
+        for ra, dec in zip(ras, decs)
+    ]
+
+
+@pytest.mark.parametrize(
+    "fitter_class", [ConstantPointingOffset, PolynomialPointingOffset]
+)
+def test_pointing_residuals_flag(fitter_class):
+    fwhm = 1.4 * u.arcmin
+    kwargs = {"poly_order": 1} if fitter_class is PolynomialPointingOffset else {}
+
+    ## residual rms ~ 0.14 arcmin: no flag
+    fitter = fitter_class(min_snr=5, min_num=5, **kwargs)
+    _, stats = fitter.build_model(pointing_sources=_scattered_sources(0.1))
+    assert stats.n_sources >= 25  # after sigma clipping
+    assert fitter.residuals_flag(stats, fwhm) is None
+
+    ## residual rms ~ 2.8 arcmin, more than 1 fwhm: flag
+    fitter = fitter_class(min_snr=5, min_num=5, sigma_clip_level=10, **kwargs)
+    _, stats = fitter.build_model(pointing_sources=_scattered_sources(2.0))
+    flag = fitter.residuals_flag(stats, fwhm)
+    assert flag.value == "map.pointing_residuals_high"
+    assert flag.severity == Severity.BAD
+
+    ## None: no check
+    fitter.max_residual_rms_fwhm = None
+    assert fitter.residuals_flag(stats, fwhm) is None
+    ## no model: no check
+    assert fitter.residuals_flag(PointingModelStats(), fwhm) is None
+
+
+def test_polynomial_pointing_stats_are_residuals():
+    """A linear offset that an order-1 fit recovers gives residuals of ~0."""
+    rng = np.random.default_rng(42)
+    sources = []
+    for ra, dec in zip(rng.uniform(18.0, 22.0, 20), rng.uniform(-3.0, 1.0, 20)):
+        sources.append(
+            _make_source(ra, dec, 0.02 + 0.01 * (ra - 20.0), -0.03, snr=20.0)
+        )
+    _, stats = PolynomialPointingOffset(min_snr=5, min_num=5, poly_order=1).build_model(
+        pointing_sources=sources
+    )
+    assert stats.n_sources == 20
+    assert stats.stddev_ra_offset < 0.01 * u.arcsec
+    assert stats.stddev_dec_offset < 0.01 * u.arcsec
+    assert abs(stats.mean_dec_offset + 0.03 * u.deg) < 1e-6 * u.deg

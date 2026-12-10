@@ -3,11 +3,13 @@ from pathlib import Path
 from typing import Literal
 
 from lightcurvedb.config import Settings as LightcurveDBSettings
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from structlog.types import FilteringBoundLogger
 
+from sotrplib.flags import FlagFilter
 from sotrplib.outputs.core import (
     CutoutImageOutput,
+    JSONMapMatchOutput,
     JSONSerializer,
     MapOutputSerializer,
     PickleSerializer,
@@ -15,6 +17,7 @@ from sotrplib.outputs.core import (
 )
 from sotrplib.outputs.lightcurvedb import LightcurveDBOutput
 from sotrplib.outputs.lightserve import LightServeOutput
+from sotrplib.outputs.parquet import ParquetOutput
 
 
 class OutputConfig(BaseModel, ABC):
@@ -65,12 +68,15 @@ class LightServeOutputConfig(OutputConfig):
     hostname: str
     token_tag: str | None = None
     identity_server: str | None = None
+    flag_filter: FlagFilter = Field(default_factory=FlagFilter)
+    "Measurements to exclude by flag. The default excludes nothing."
 
     def to_output(self, log: FilteringBoundLogger | None = None) -> SourceOutput:
         return LightServeOutput(
             hostname=self.hostname,
             token_tag=self.token_tag,
             identity_server=self.identity_server,
+            flag_filter=self.flag_filter,
             log=log,
         )
 
@@ -80,12 +86,60 @@ class LightcurveDBOutputConfig(OutputConfig):
     override_settings: dict | None = None
     "Over-ride individual settings from the LightcurveDB environment variable setup."
     upsert_sources: bool = False
-    "Upsert sources to LightcurveDB before outputting flux measuurements. Data is taken from the crossmatches."
+    "Register an unknown crossmatched target when writing an observation. Existing sources keep their catalog metadata."
+    create_instruments: bool = True
+    "Create the LightcurveDB instrument (band, tube) of a measurement if it is not registered."
+    telescope: str = "lat"
+    "The telescope of the instruments that the output creates."
+    instrument: str = "latr"
+    "The instrument name of the instruments that the output creates."
+    flag_filter: FlagFilter = Field(default_factory=FlagFilter)
+    "Measurements to exclude by flag. The default excludes nothing."
 
     def to_output(self, log: FilteringBoundLogger | None = None) -> SourceOutput:
         settings = LightcurveDBSettings(**(self.override_settings or {}))
         return LightcurveDBOutput(
-            settings=settings, upsert_sources=self.upsert_sources, log=log
+            settings=settings,
+            upsert_sources=self.upsert_sources,
+            create_instruments=self.create_instruments,
+            telescope=self.telescope,
+            instrument=self.instrument,
+            flag_filter=self.flag_filter,
+            log=log,
+        )
+
+
+class ParquetOutputConfig(OutputConfig):
+    output_type: Literal["parquet"] = "parquet"
+    directory: Path
+    output_source_candidates: bool = True
+    output_transient_candidates: bool = True
+    output_noise_candidates: bool = False
+    flag_filter: FlagFilter = Field(default_factory=FlagFilter)
+    "Measurements to exclude by flag. The default excludes nothing."
+
+    def to_output(self, log: FilteringBoundLogger | None = None) -> ParquetOutput:
+        return ParquetOutput(
+            directory=self.directory,
+            output_source_candidates=self.output_source_candidates,
+            output_transient_candidates=self.output_transient_candidates,
+            output_noise_candidates=self.output_noise_candidates,
+            flag_filter=self.flag_filter,
+            log=log,
+        )
+
+
+class JSONMapMatchOutputConfig(OutputConfig):
+    output_type: Literal["json"] = "json"
+    directory: Path
+    include_all_groups: bool = False
+    "If False, list only the notable groups. The file counts the other groups."
+
+    def to_output(self, log: FilteringBoundLogger | None = None) -> JSONMapMatchOutput:
+        return JSONMapMatchOutput(
+            directory=self.directory,
+            include_all_groups=self.include_all_groups,
+            log=log,
         )
 
 
@@ -96,6 +150,7 @@ AllOutputConfigTypes = (
     | CutoutImageOutputConfig
     | LightServeOutputConfig
     | LightcurveDBOutputConfig
+    | ParquetOutputConfig
 )
 
 SourceOutputConfigTypes = (
@@ -104,6 +159,9 @@ SourceOutputConfigTypes = (
     | LightcurveDBOutputConfig
     | LightServeOutputConfig
     | CutoutImageOutputConfig
+    | ParquetOutputConfig
 )
 
 MapOutputConfigTypes = MapOutputConfig
+
+MapMatchOutputConfigTypes = JSONMapMatchOutputConfig
