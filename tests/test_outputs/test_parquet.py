@@ -65,13 +65,13 @@ def test_output_preserves_mixed_catalog_ids(tmp_path, output, candidate):
     output.output([candidate, registered], SifterResult([], [], []), "mixed")
 
     sources = pd.read_parquet(tmp_path / "mixed_sources.parquet")
-    ids = sources["source_id"].tolist()
-    assert ids[0] == candidate.crossmatches[0].catalog_idx.bytes
-    assert len(ids[1]) == 16 and ids[1] != ids[0]
+    ids = parquet_source_ids(sources)
+    assert ids[0] == candidate.crossmatches[0].catalog_idx
+    assert ids[1].version == 5 and ids[1] != ids[0]
     assert sources["name"].tolist() == ["TestSource", "ACT entry"]
     for product in ("lightcurves", "cutouts"):
         rows = pd.read_parquet(tmp_path / f"mixed_{product}.parquet")
-        assert rows["source_id"].tolist() == ids
+        assert parquet_source_ids(rows) == ids
 
 
 @pytest.mark.parametrize(
@@ -177,14 +177,14 @@ def test_output_writes_parquet_files(tmp_path, output, candidate, populated):
             assert frame[column].dtype == "uint32"
         assert frame["flag_overrides"].eq(0).all()
     if populated:
-        source_id = candidate.crossmatches[0].catalog_idx.bytes
-        assert sources.iloc[0]["source_id"] == source_id
-        assert lightcurve["source_id"].tolist() == [source_id, transient.group_id.bytes]
+        source_id = candidate.crossmatches[0].catalog_idx
+        assert parquet_source_ids(sources) == [source_id]
+        assert parquet_source_ids(lightcurve) == [source_id, transient.group_id]
         assert lightcurve["flags"].tolist() == [0, 0]
         assert lightcurve["map_type"].tolist() == ["depth1_map", "depth1_map"]
         assert lightcurve["mapcat_catalog"].tolist() == ["default", "default"]
         assert lightcurve["photometry_product"].tolist() == ["forced", "blind"]
-        assert cutouts["source_id"].tolist() == lightcurve["source_id"].tolist()
+        assert parquet_source_ids(cutouts) == parquet_source_ids(lightcurve)
         assert lightcurve.iloc[0]["flux"] == pytest.approx(42.0)
         assert lightcurve.iloc[0]["extra"] is None
         assert list(lightcurve.iloc[1]["extra"]["flags"]) == ["forced.wide_fit"]

@@ -9,10 +9,6 @@ from sotrplib.flags import ForcedPhotometryFlag
 from sotrplib.maps.maps import make_model_source_map
 from sotrplib.maps.weights import PoorWeightsCriteria
 from sotrplib.sims.maps import SimulatedMap, SimulationParameters
-from sotrplib.sims.sources.core import (
-    RandomSourceSimulation,
-    RandomSourceSimulationParameters,
-)
 from sotrplib.source_catalog.core import RegisteredSourceCatalog
 from sotrplib.sources.force import (
     EmptyForcedPhotometry,
@@ -396,19 +392,16 @@ def test_forced_flux_error_is_noise_at_measurement_position(mode):
     )
 
 
-def test_lmfit_fits_at_source_position(empty_map):
+def test_lmfit_fits_at_source_position(empty_map, fixed_source_map_builder):
     ## the fit coordinates are centered at the source position, also if the
     ## thumbnail has an even number of pixels or the source is not at the
     ## center of a pixel
-    parameters = RandomSourceSimulationParameters(
+    input_map, sources = fixed_source_map_builder(
+        empty_map,
         n_sources=10,
         min_flux=u.Quantity(9.999, "Jy"),
         max_flux=u.Quantity(10.001, "Jy"),
-        fwhm_uncertainty_frac=0.0,
-        fraction_return=1.0,
-    )
-    input_map, sources = RandomSourceSimulation(parameters=parameters).simulate(
-        input_map=empty_map
+        fwhm_uncertainty_fraction=0.0,
     )
     catalog = RegisteredSourceCatalog(sources=[])
     catalog.add_sources(sources=sources)
