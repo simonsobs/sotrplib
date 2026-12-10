@@ -15,7 +15,7 @@ from sotrplib.source_catalog.core import SourceCatalog
 from sotrplib.sources.core import ForcedPhotometryProvider
 from sotrplib.sources.forced_photometry import gaussian_fit
 from sotrplib.sources.sources import MeasuredSource, RegisteredSource
-from sotrplib.utils.utils import angular_separation, get_fwhm
+from sotrplib.utils.utils import angular_separation, get_frequency, get_fwhm
 
 
 class EmptyForcedPhotometry(ForcedPhotometryProvider):
@@ -85,7 +85,13 @@ class SimpleForcedPhotometry(ForcedPhotometryProvider):
                 array=input_map.array,
             )
             out_source.set_map(input_map)
+            if input_map.frequency is not None:
+                out_source.frequency = get_frequency(input_map.frequency)
+            out_source.observation_mean_time = input_map.get_obs_time(
+                SkyCoord(ra=source.ra, dec=source.dec)
+            )
             out_source.flux = flux * input_map.flux_units
+            out_source.err_flux = None
             if noise is not None:
                 out_source.err_flux = noise * input_map.flux_units
                 out_source.snr = flux / noise

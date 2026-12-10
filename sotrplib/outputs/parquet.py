@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from uuid import UUID
 
+import numpy as np
 import pandas as pd
 from astropy.time import TimezoneInfo
 from lightcurvedb.models import PhotometryAssignment
@@ -237,7 +238,12 @@ class ParquetOutput(SourceOutput):
             )
 
         return pd.DataFrame(output_data, columns=LIGHTCURVE_COLUMNS).astype(
-            {"assignment": "int64"}
+            {
+                "assignment": "int64",
+                "frequency": "Int64",
+                "flux": "float64",
+                "flux_err": "float64",
+            }
         )
 
     def sifted_sources(
@@ -315,7 +321,7 @@ class ParquetOutput(SourceOutput):
             )
 
         return pd.DataFrame(output_data, columns=CUTOUT_COLUMNS).astype(
-            {"assignment": "int64"}
+            {"assignment": "int64", "frequency": "Int64"}
         )
 
     def output(
@@ -354,6 +360,25 @@ class ParquetOutput(SourceOutput):
         output_cutouts = self.create_cutouts(
             measured, map_id=mapcat_id, assignments=assignments
         )
+
+        valid = (
+            output_lightcurves[["frequency", "module", "time"]].notna().all(axis=1)
+            & output_lightcurves["module"].ne("")
+            & np.isfinite(output_lightcurves["flux"])
+            & np.isfinite(output_lightcurves["flux_err"])
+        )
+        rejected = output_lightcurves["map_id"].notna() & ~valid
+        if rejected.any():
+            dropped = output_lightcurves.loc[rejected, "measurement_id"]
+            self.log.warning(
+                "parquet.output.skipping_invalid_map_measurements",
+                map_name=map_name,
+                count=len(dropped),
+            )
+            output_lightcurves = output_lightcurves.loc[~rejected]
+            output_cutouts = output_cutouts.loc[
+                ~output_cutouts["measurement_id"].isin(dropped)
+            ]
 
         output_sources.to_parquet(
             self._sources_filename(map_id=mapcat_id, map_name=map_name),

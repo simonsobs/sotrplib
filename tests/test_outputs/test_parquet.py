@@ -172,6 +172,7 @@ def test_output_writes_parquet_files(tmp_path, output, candidate, populated):
     assert len(lightcurve) == len(cutouts) == len(forced) + len(sifted)
     for frame in (lightcurve, cutouts):
         assert frame["assignment"].dtype == "int64"
+        assert frame["frequency"].dtype == "Int64"
         assert frame["assignment"].tolist() == ([0, 1] if populated else [])
         for column in ("flags", "flag_overrides"):
             assert frame[column].dtype == "uint32"
@@ -192,6 +193,21 @@ def test_output_writes_parquet_files(tmp_path, output, candidate, populated):
             cutouts["measurement_id"].tolist() == lightcurve["measurement_id"].tolist()
         )
         assert cutouts.iloc[0]["units"] == "mJy"
+
+
+def test_output_skips_registered_map_measurement_without_required_metadata(
+    tmp_path, output, candidate
+):
+    invalid = candidate.model_copy(
+        update={"measurement_id": uuid7.create(), "frequency": None}
+    )
+    map_id = uuid7.create()
+    output.output([candidate, invalid], SifterResult([], [], []), "test_map", map_id)
+
+    for product in ("lightcurves", "cutouts"):
+        rows = pd.read_parquet(tmp_path / f"{map_id}_{product}.parquet")
+        assert len(rows) == 1
+        assert rows.iloc[0]["frequency"] == 90
 
 
 def test_lightcurves_have_flags_in_extra(tmp_path, output, candidate):

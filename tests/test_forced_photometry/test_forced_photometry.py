@@ -39,6 +39,8 @@ def test_simple_forced_photometry(map_with_single_source):
     results = forced_photometry.force(input_map=input_map, catalogs=[source_cat])
 
     assert len(results) == 1
+    assert results[0].frequency == 90 * u.GHz
+    assert results[0].observation_mean_time is not None
     assert results[0].flux.to(u.Jy).value == pytest.approx(
         sources[0].flux.to(u.Jy).value, rel=2e-1
     )
