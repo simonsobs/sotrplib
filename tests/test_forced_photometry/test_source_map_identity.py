@@ -37,6 +37,7 @@ def test_set_map(map_with_single_source):
     finally:
         input_map.mapcat_id = old
     assert source.map_id == map_id
+    assert source.map_type == input_map.map_type
     assert source.map_name == input_map.map_name
     assert MeasuredSource.model_validate_json(source.model_dump_json()).map_id == map_id
 
@@ -68,6 +69,7 @@ def test_forced_photometry_sets_map(map_with_single_source):
     for results in (simple, lmfit):
         assert len(results) == 1
         assert results[0].map_id == map_id
+        assert results[0].map_type == input_map.map_type
         assert results[0].map_name == input_map.map_name
 
 
