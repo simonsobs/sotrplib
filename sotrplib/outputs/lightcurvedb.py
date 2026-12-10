@@ -21,6 +21,7 @@ from lightcurvedb.models.source import Source
 from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 
+from sotrplib.flags import FlagFilter, flag_mask
 from sotrplib.sifter.core import SifterResult
 from sotrplib.sims.sim_sources import SimulatedSource
 from sotrplib.sources.sources import MeasuredSource
@@ -51,19 +52,21 @@ class LightcurveDBOutput(SourceOutput):
         create_instruments: bool = True,
         telescope: str = "lat",
         instrument: str = "latr",
+        flag_filter: FlagFilter | None = None,
         log: FilteringBoundLogger | None = None,
         *,
         mapcat_catalog: str = "default",
         photometry_product: str = "forced",
     ):
         self.settings = settings
+        self.flag_filter = flag_filter or FlagFilter()
         self.upsert_sources = upsert_sources
         self.create_instruments = create_instruments
         self.telescope = telescope
         self.instrument = instrument
-        self.log = log or get_logger()
         self.mapcat_catalog = mapcat_catalog
         self.photometry_product = photometry_product
+        self.log = log or get_logger()
 
     async def registered_source_ids(
         self, forced_photometry_candidates: list[MeasuredSource]
@@ -161,27 +164,32 @@ class LightcurveDBOutput(SourceOutput):
 
         frequency = int(input_measurement.frequency.to_value("GHz"))
         module = input_measurement.array
-        metadata = {"map_id": input_measurement.map_id or mapcat_id}
-        if input_measurement.flags:
-            metadata["flags"] = input_measurement.flags
-        if metadata["map_id"] is not None and input_measurement.map_type is not None:
-            metadata.update(
-                map_type=input_measurement.map_type,
-                mapcat_catalog=self.mapcat_catalog,
-                photometry_product=self.photometry_product,
-            )
-            if input_measurement.fit_failed or input_measurement.flux is None:
-                metadata["photometry_failure"] = (
-                    input_measurement.fit_failure_reason or "No usable flux"
+        metadata = {"flags": [str(f) for f in input_measurement.flags]}
+        map_id = input_measurement.map_id or mapcat_id
+        if map_id is not None:
+            metadata["map_id"] = str(map_id)
+            map_type = input_measurement.map_type
+            if map_type is not None:
+                metadata.update(
+                    map_type=map_type,
+                    mapcat_catalog=self.mapcat_catalog,
+                    photometry_product=self.photometry_product,
                 )
+                if input_measurement.fit_failed or input_measurement.flux is None:
+                    metadata["photometry_failure"] = (
+                        "Forced photometry returned no usable flux"
+                    )
+
         observation_time = input_measurement.observation_mean_time
         if observation_time is None:
             observation_time = map_time
-        time = (
-            observation_time.to_datetime(timezone=timezone.utc)
-            if observation_time is not None
-            else None
-        )
+        if observation_time is None:
+            self.log.warning(
+                "lightcurvedb.output.skipping_source_no_time",
+                source_id=str(source_id),
+            )
+            return None
+        time = observation_time.to_datetime(timezone=timezone.utc)
 
         fm = FluxMeasurement(
             measurement_id=input_measurement.measurement_id,
@@ -212,6 +220,7 @@ class LightcurveDBOutput(SourceOutput):
                 else 0.0
             ),
             extra=MeasurementMetadata(**metadata),
+            flags=flag_mask(input_measurement.flags),
         )
 
         cutout = (
@@ -230,6 +239,7 @@ class LightcurveDBOutput(SourceOutput):
                 frequency=frequency,
                 module=module,
                 source_id=source_id,
+                flags=fm.flags,
             )
             if input_measurement.thumbnail is not None
             else None
@@ -367,6 +377,10 @@ class LightcurveDBOutput(SourceOutput):
         pointing_sources: list[MeasuredSource] = [],  # for compatibility
         injected_sources: list[SimulatedSource] = [],  # for compatibility
     ):
+        n_input = len(forced_photometry_candidates)
+        forced_photometry_candidates = self.flag_filter.apply(
+            forced_photometry_candidates
+        )
         total_uploads = len(forced_photometry_candidates)
 
         successful_uploads = asyncio.run(
@@ -381,4 +395,5 @@ class LightcurveDBOutput(SourceOutput):
             "lightcurvedb.output.completed",
             successful_uploads=successful_uploads,
             total_uploads=total_uploads,
+            excluded_by_flags=n_input - total_uploads,
         )

@@ -82,6 +82,7 @@ scripts/*/test*.py
 # environment configs
 run_act_prefect_env
 act_sotrp_env
+env_setup
 
 # Do not track lock files
 uv.lock

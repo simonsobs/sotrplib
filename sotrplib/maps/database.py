@@ -204,6 +204,7 @@ class MapCatDatabaseReader(ABC):
                 )
                 if fits:
                     item.pointing_model = fits[0].residual_model
+                    item.pointing_model_stats = fits[0].residual_stats
             if self.track_processing:
                 await start_processing(storage, key, status)
             self.map_ids.append(map_id)
@@ -442,10 +443,7 @@ def load_pointing_model(map_id: UUID7) -> PointingModel | None:
     """Load the calibrated pointing model for a depth-one map."""
     client = mapcat_settings.client
     rows = client.call(client.backend.maps.find, PointingResidual, map_id=map_id)
-    if not rows:
-        return None
-    (row,) = rows
-    return row.residual_model
+    return rows[0].residual_model if rows else None
 
 
 def save_pointing_model(

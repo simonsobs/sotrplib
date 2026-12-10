@@ -46,6 +46,8 @@ class SimpleCatalogSifterConfig(SifterConfig):
 class DefaultSifterConfig(SifterConfig):
     sifter_type: Literal["default"] = "default"
     min_match_radius: AstroPydanticQuantity[u.arcmin] = 1.5 * u.arcmin
+    crossmatch_with_gaia: bool = True
+    crossmatch_with_million_quasar: bool = True
     cuts: dict[str, list[float]] | None = None
     'Cuts to change, {name: [min, max]}, for example {"snr": [3.0, inf]}. '
     "The other cuts keep their values in DEFAULT_SIFTER_CUTS. A candidate "
@@ -55,6 +57,8 @@ class DefaultSifterConfig(SifterConfig):
         return DefaultSifter(
             min_match_radius=self.min_match_radius,
             cuts={**DEFAULT_SIFTER_CUTS, **(self.cuts or {})},
+            crossmatch_with_gaia=self.crossmatch_with_gaia,
+            crossmatch_with_million_quasar=self.crossmatch_with_million_quasar,
             log=log,
         )
 

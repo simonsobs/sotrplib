@@ -9,16 +9,22 @@ direct for asserting exactly what got written.
 """
 
 import asyncio
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import astropy.units as u
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 import uuid7
 from astropy.coordinates import ICRS
 from lightcurvedb.client.sync import StorageClient
 from lightcurvedb.config import Settings
+from lightcurvedb.models.flux import FluxMeasurement, MeasurementMetadata
 from socat.client.db import Client
 
+from sotrplib.flags import FlagFilter, ForcedPhotometryFlag
 from sotrplib.outputs.lightcurvedb import LightcurveDBOutput, lightcurvedb_ra
 from sotrplib.sifter.core import SifterResult
 
@@ -98,6 +104,71 @@ def test_output_links_cutout_to_correct_measurement(tmp_path, lightcurvedb_setti
     assert str(cutouts.index[0]) != str(ten_mjy_id)
 
 
+def test_output_preserves_map_provenance(tmp_path, lightcurvedb_settings):
+    if "map_id" not in MeasurementMetadata(map_id="probe").model_dump():
+        pytest.skip("Installed lightcurvedb predates map provenance metadata")
+    source_id = _register_source(lightcurvedb_settings)
+    candidate = make_candidate(source_id, flux_mjy=42.0, with_thumbnail=False)
+    candidate.map_id = uuid7.create()
+    candidate.map_type = "coadd"
+    output = LightcurveDBOutput(
+        settings=lightcurvedb_settings,
+        mapcat_catalog="lat-depth1",
+    )
+
+    output.output(
+        forced_photometry_candidates=[candidate],
+        sifter_result=SifterResult([], [], []),
+        map_name="test_map",
+        mapcat_id=uuid7.create(),
+    )
+
+    extra = pd.read_parquet(tmp_path / "fluxes" / f"{source_id}.parquet").iloc[0][
+        "extra"
+    ]
+    assert extra["map_id"] == str(candidate.map_id)
+    assert extra["map_type"] == "coadd"
+    assert extra["mapcat_catalog"] == "lat-depth1"
+    assert extra["photometry_product"] == "forced"
+
+
+def test_output_logs_map_fit_failure_without_writing_flux():
+    if not hasattr(FluxMeasurement, "map_photometry_key"):
+        pytest.skip("Installed lightcurvedb predates source–map outcome writes")
+    fluxes = SimpleNamespace(create_for_map=AsyncMock())
+
+    @asynccontextmanager
+    async def backend():
+        yield SimpleNamespace(fluxes=fluxes)
+
+    logger = Mock()
+    output = LightcurveDBOutput(
+        settings=SimpleNamespace(backend=backend()),
+        create_instruments=False,
+        log=logger,
+    )
+    socat_id = uuid7.create()
+    candidate = make_candidate(socat_id, flux_mjy=42.0, with_thumbnail=False)
+    candidate.map_id = uuid7.create()
+    candidate.map_type = "depth1_map"
+    candidate.flux = None
+    measurement, cutout = output._convert_internal_to_lightcurvedb_source(
+        candidate, {socat_id}
+    )
+
+    assert asyncio.run(output._upload_sources([measurement], [cutout])) == 0
+    fluxes.create_for_map.assert_not_awaited()
+    logger.warning.assert_called_once_with(
+        "lightcurvedb.output.skipping_failed_map_photometry",
+        source_id=str(socat_id),
+        map_id=str(candidate.map_id),
+        map_type="depth1_map",
+        mapcat_catalog="default",
+        photometry_product="forced",
+        reason="Forced photometry returned no usable flux",
+    )
+
+
 @pytest.mark.parametrize("source_type", ["star", "sso"])
 def test_output_creates_unregistered_source_when_upsert_enabled(
     tmp_path, lightcurvedb_settings, source_type
@@ -129,13 +200,19 @@ def test_output_creates_unregistered_source_when_upsert_enabled(
     assert fluxes.iloc[0]["flux"] == pytest.approx(0.042)
 
 
+@pytest.mark.parametrize("empty_source_table_exists", [False, True])
 def test_output_skips_unregistered_source_when_upsert_disabled(
-    tmp_path, lightcurvedb_settings
+    tmp_path, lightcurvedb_settings, empty_source_table_exists
 ):
     """An unregistered UUID is skipped when upsert_sources is disabled."""
     source_id = uuid7.create()
     candidate = make_candidate(source_id, flux_mjy=42.0, with_thumbnail=False)
     output = LightcurveDBOutput(settings=lightcurvedb_settings, upsert_sources=False)
+    sources_path = tmp_path / "sources.parquet"
+    if empty_source_table_exists:
+        _register_source(lightcurvedb_settings)
+        empty_table = pq.read_table(sources_path).slice(0, 0)
+        pq.write_table(empty_table, sources_path)
 
     # Must not raise, even though the source was never registered.
     output.output(
@@ -146,7 +223,8 @@ def test_output_skips_unregistered_source_when_upsert_disabled(
         map_name="test_map",
     )
 
-    assert pd.read_parquet(tmp_path / "sources.parquet").empty
+    if sources_path.exists():
+        assert pd.read_parquet(sources_path).empty
     assert not any((tmp_path / "fluxes").glob("*.parquet"))
 
 
@@ -290,3 +368,31 @@ def test_output_does_not_create_instruments_when_disabled(
     )
 
     assert _instruments(lightcurvedb_settings) == set()
+
+
+def test_output_writes_flags_and_applies_flag_filter(tmp_path, lightcurvedb_settings):
+    source_id = _register_source(lightcurvedb_settings)
+
+    good = make_candidate(source_id, flux_mjy=10.0, with_thumbnail=False)
+    good.add_flag(ForcedPhotometryFlag(code="wide_fit"))
+    bad = make_candidate(source_id, flux_mjy=20.0, with_thumbnail=False)
+    bad.add_flag(ForcedPhotometryFlag(code="poor_fit"))
+
+    output = LightcurveDBOutput(
+        settings=lightcurvedb_settings,
+        flag_filter=FlagFilter(exclude_severity="BAD"),
+    )
+    output.output(
+        forced_photometry_candidates=[good, bad],
+        sifter_result=SifterResult(
+            source_candidates=[], transient_candidates=[], noise_candidates=[]
+        ),
+        map_name="test_map",
+    )
+
+    fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{source_id}.parquet")
+    assert len(fluxes) == 1
+    assert fluxes.iloc[0]["flux"] == pytest.approx(0.010)
+    assert list(fluxes.iloc[0]["extra"]["flags"]) == ["forced.wide_fit"]
+    assert fluxes.iloc[0]["flags"] == 0  # wide_fit is WARNING: no bit
+    assert fluxes.iloc[0]["flag_overrides"] == 0

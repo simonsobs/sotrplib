@@ -14,8 +14,10 @@ from astropy.time import Time, TimeDelta
 from lightcurvedb.models.mapcat import (
     DepthOneCoadd,
     DepthOneToCoadd,
+    PointingResidual,
     TimeDomainProcessing,
 )
+from lightcurvedb.models.pointing import ConstantPointingModel, PointingModelStats
 
 from sotrplib.config.maps import InverseVarianceMapConfig, RhoKappaMapConfig
 from sotrplib.handlers.basic import PipelineRunner
@@ -24,6 +26,7 @@ from sotrplib.maps.core import (
     CoaddRhoAndKappaMap,
     FluxAndSNRMap,
     IntensityAndInverseVarianceMap,
+    MatchedFilteredIntensityAndInverseVarianceMap,
     RhoAndKappaMap,
 )
 from sotrplib.maps.database import (
@@ -334,6 +337,30 @@ def test_map_reader_returns_registered_map(
     assert db_result.map_id in reader.map_ids
     assert reader.map_list() is maps
     assert list(reader) == maps
+
+
+def test_cached_pointing_solution_survives_matched_filter(map_catalog, db_result):
+    model = ConstantPointingModel(ra_offset=0 * u.deg, dec_offset=0 * u.deg)
+    stats = PointingModelStats(
+        stddev_ra_offset=3 * u.arcmin, stddev_dec_offset=0 * u.arcmin, n_sources=6
+    )
+    map_catalog.call(
+        map_catalog.backend.maps.create,
+        PointingResidual(
+            map_id=db_result.map_id, residual_model=model, residual_stats=stats
+        ),
+    )
+    (raw_map,) = IntensityMapReader().map_list()
+    raw_map.build()
+    filtered = MatchedFilteredIntensityAndInverseVarianceMap(
+        rho=raw_map.intensity,
+        kappa=raw_map.inverse_variance,
+        flux_units=u.Jy,
+        prefiltered_map=raw_map,
+    )
+
+    assert filtered.pointing_model == model
+    assert filtered.pointing_model_stats == stats
 
 
 @pytest.mark.parametrize(

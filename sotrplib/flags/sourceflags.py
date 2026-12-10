@@ -35,19 +35,8 @@ class ForcedPhotometryFlag(Flag):
         ),
         "wide_fit": FlagDefinition(
             severity=Severity.WARNING,
-            description="The fit FWHM is more than WIDE_FIT_FWHM_RATIO beams.",
-        ),
-        "poor_weights_center": FlagDefinition(
-            severity=Severity.WARNING,
-            description="The weight at the source pixel is low.",
-        ),
-        "poor_weights_local": FlagDefinition(
-            severity=Severity.WARNING,
-            description="Many pixels near the source have low weights.",
-        ),
-        "poor_weights_extended": FlagDefinition(
-            severity=Severity.WARNING,
-            description="Many pixels in the region around the source have low weights.",
+            description="The fit FWHM is more than wide_fit_fwhm_ratio beams "
+            "(forced photometry config).",
         ),
         "nearby_source": FlagDefinition(
             severity=Severity.INFO,
@@ -77,10 +66,6 @@ class BlindSearchFlag(Flag):
         "flare": FlagDefinition(
             severity=Severity.INFO,
             description="A catalog source is brighter than its catalog flux.",
-        ),
-        "poor_weights": FlagDefinition(
-            severity=Severity.WARNING,
-            description="The detection is on a region of the map with low weights.",
         ),
         "unconfirmed": FlagDefinition(
             severity=Severity.INFO,

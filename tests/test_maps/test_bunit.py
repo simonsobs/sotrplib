@@ -7,6 +7,7 @@ from pixell import enmap
 from pixell import utils as pixell_utils
 from structlog import get_logger
 
+from sotrplib.flags import MapFlag
 from sotrplib.maps.core import IntensityAndInverseVarianceMap, _units_from_bunit
 
 log = get_logger()
@@ -57,3 +58,21 @@ def test_intensity_map_reads_bunit(tmp_path):
     imap.build()
 
     assert imap.intensity_units == u.uK
+
+
+@pytest.mark.parametrize(
+    "bunit, flagged", [("uK", False), ("uK_CMB", True), (None, False)]
+)
+def test_units_fallback_flags_map(tmp_path, bunit, flagged):
+    path = _write_map(tmp_path / "map.fits", bunit)
+    input_map = IntensityAndInverseVarianceMap(
+        intensity_filename=path,
+        inverse_variance_filename=path,
+        frequency="f090",
+        start_time=Time("2025-10-01T00:00:00", format="isot", scale="utc"),
+        end_time=Time("2025-10-01T01:00:00", format="isot", scale="utc"),
+    )
+    _units_from_bunit(path, power=1, default=u.K, log=log, input_map=input_map)
+    assert input_map.flags == (
+        [MapFlag(code="units_from_config", detail=bunit)] if flagged else []
+    )

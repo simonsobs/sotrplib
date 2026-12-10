@@ -1,5 +1,5 @@
 """
-Flag sources that sit on poorly-weighted regions of a map.
+Check if sources sit on poorly-weighted regions of a map.
 
 The weight map is kappa (inverse variance). Thresholds are set per map from
 the distribution of its own valid (finite, positive) weights, so a source is
@@ -14,9 +14,7 @@ from astropydantic import AstroPydanticQuantity
 from pixell.enmap import ndmap
 from pydantic import BaseModel
 
-POOR_WEIGHTS_CENTER = "poor_weights_center"
-POOR_WEIGHTS_LOCAL = "poor_weights_local"
-POOR_WEIGHTS_EXTENDED = "poor_weights_extended"
+from sotrplib.flags import MapFlag
 
 
 class PoorWeightsCriteria(BaseModel):
@@ -88,15 +86,15 @@ def _low_fraction(
     return float(np.mean(~(box > threshold)))
 
 
-def poor_weights_flag(
+def poor_weights_check(
     weights: ndmap,
     position: SkyCoord,
     criteria: PoorWeightsCriteria,
     thresholds: PoorWeightsThresholds,
-) -> str | None:
+) -> MapFlag | None:
     """
-    Return the poor-weights flag for a source at ``position``, or None if it
-    passes all checks.
+    Return the ``map.poor_weights_*`` flag for a source at ``position``, or
+    None if it passes all checks.
 
     Boxes are square in pixels, (2 * half_width + 1) on a side, and are
     clipped at the map edge.
@@ -105,13 +103,13 @@ def poor_weights_flag(
     ny, nx = weights.shape
     pix = weights.sky2pix([position.dec.to_value(u.rad), position.ra.to_value(u.rad)])
     if not np.all(np.isfinite(pix)):
-        return POOR_WEIGHTS_CENTER
+        return MapFlag(code="poor_weights_center")
     y, x = int(np.round(pix[0])), int(np.round(pix[1]))
     if not (0 <= y < ny and 0 <= x < nx):
-        return POOR_WEIGHTS_CENTER
+        return MapFlag(code="poor_weights_center")
 
     if not weights[y, x] > thresholds.center:
-        return POOR_WEIGHTS_CENTER
+        return MapFlag(code="poor_weights_center")
 
     pixel_size = abs(weights.wcs.wcs.cdelt[1]) * u.deg
 
@@ -120,7 +118,7 @@ def poor_weights_flag(
         _low_fraction(weights, y, x, local_pix, thresholds.local)
         >= criteria.local_fraction
     ):
-        return POOR_WEIGHTS_LOCAL
+        return MapFlag(code="poor_weights_local")
 
     extended_pix = int(
         np.round((criteria.extended_half_width / pixel_size).to_value(""))
@@ -129,6 +127,6 @@ def poor_weights_flag(
         _low_fraction(weights, y, x, extended_pix, thresholds.extended)
         >= criteria.extended_fraction
     ):
-        return POOR_WEIGHTS_EXTENDED
+        return MapFlag(code="poor_weights_extended")
 
     return None

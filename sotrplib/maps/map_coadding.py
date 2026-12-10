@@ -9,6 +9,7 @@ from pixell import enmap
 from structlog.types import FilteringBoundLogger
 from uuid7 import UUID as UUID7
 
+from sotrplib.flags import FlagFilter, MapFlag
 from sotrplib.maps.core import (
     CoaddedIntensityAndInverseVarianceMap,
     CoaddedRhoKappaMap,
@@ -46,8 +47,45 @@ class MapCoadder(ABC):
     and used interchangeably.
     """
 
+    input_flag_filter: FlagFilter = FlagFilter()
+    "An input map that this filter excludes is not coadded."
+
+    def excluded_by(self, input_map: ProcessableMap) -> MapFlag | None:
+        """The first flag of `input_map` that input_flag_filter excludes, or None."""
+        # Inspect the data only for flags the filter can reject.
+        if not self.input_flag_filter.keep([MapFlag(code="no_hits")]):
+            input_map.check_hits()
+        if not self.input_flag_filter.keep([MapFlag(code="no_time_map")]):
+            input_map.flag_missing_time_map()
+        return self.input_flag_filter.rejecting(input_map.flags)
+
+    def select_inputs(
+        self, input_maps: list[ProcessableMap], check_flags: bool = True
+    ) -> tuple[list[ProcessableMap], list[MapFlag]]:
+        """
+        Build each input map, then remove the maps that excluded_by() rejects.
+        Return the maps to coadd and one input_excluded flag for each removed map.
+        """
+        log = getattr(self, "log", None) or structlog.get_logger()
+        selected, excluded = [], []
+        for input_map in input_maps:
+            input_map.build()
+            flag = self.excluded_by(input_map) if check_flags else None
+            if flag is None:
+                selected.append(input_map)
+                continue
+            log.info(
+                "mapcoadder.input_excluded",
+                mapcat_id=input_map.mapcat_id,
+                flag=str(flag),
+            )
+            excluded.append(
+                MapFlag(code="input_excluded", detail=f"{input_map.mapcat_id}: {flag}")
+            )
+        return selected, excluded
+
     @abstractmethod
-    def coadd_maps(self, input_maps: list[ProcessableMap]) -> ProcessableMap:
+    def coadd_maps(self, input_maps: list[ProcessableMap]) -> ProcessableMap | None:
         """Coadd a list of ProcessableMap objects into a single coadded map."""
         return
 
@@ -104,11 +142,13 @@ class RhoKappaMapCoadder(MapCoadder):
         frequencies: list[str] | None = None,
         arrays: list[str] | None = None,
         instrument: str | None = None,
+        input_flag_filter: FlagFilter | None = None,
         log: FilteringBoundLogger | None = None,
     ):
         self.frequencies = frequencies
         self.arrays = arrays if arrays is not None else ["coadd"]
         self.instrument = instrument
+        self.input_flag_filter = input_flag_filter or FlagFilter()
         self.log = log or structlog.get_logger()
 
     def group_maps(
@@ -188,13 +228,20 @@ class RhoKappaMapCoadder(MapCoadder):
                 if not valid_input_maps:
                     continue
 
-                coadded_maps.append(self.coadd_maps(valid_input_maps))
+                coadd = self.coadd_maps(valid_input_maps)
+                if coadd is not None:
+                    coadded_maps.append(coadd)
 
         return coadded_maps
 
-    def coadd_maps(self, valid_input_maps: list[ProcessableMap]) -> ProcessableMap:
+    def coadd_maps(
+        self, valid_input_maps: list[ProcessableMap], check_flags: bool = True
+    ) -> ProcessableMap | None:
+        valid_input_maps, excluded = self.select_inputs(valid_input_maps, check_flags)
+        if not valid_input_maps:
+            self.log.warning("rhokappamapcoadder.coadd.all_inputs_excluded")
+            return None
         base_map = valid_input_maps[0]
-        base_map.build()
         freq = base_map.frequency
         arr = _combined_array_label(valid_input_maps)
 
@@ -224,16 +271,18 @@ class RhoKappaMapCoadder(MapCoadder):
             frequency=freq,
             array=arr,
         )
+        for flag in excluded:
+            coadd.add_flag(flag)
 
         if len(valid_input_maps) == 1:
             self.log.warning(
                 "rhokappamapcoadder.coadd.single_map_warning", n_maps_coadded=1
             )
+            coadd.add_flag(MapFlag(code="single_map_coadd"))
             n_maps = 1
             return coadd
 
         for sourcemap in valid_input_maps[1:]:
-            sourcemap.build()
             self.log.info(
                 "rhokappamapcoadder.source_map.built",
                 map_start_time=sourcemap.observation_start,
@@ -322,7 +371,7 @@ def stream_coadd(
     -------
     (coadd, map_ids, failed_map_ids) : The coadd (None if no map was
         merged), the `mapcat_id` of each merged map, and the `mapcat_id` of
-        each map that failed. Do not use `coadd.map_ids` for this, because
+        each map that failed or that `coadder.input_flag_filter` excluded. Do not use `coadd.map_ids` for this, because
         coadd_maps() keeps only the `mapcat_id` of its base map.
     """
 
@@ -331,19 +380,31 @@ def stream_coadd(
     running: ProcessableMap | None = None
     map_ids: list[UUID7] = []
     failed_map_ids: list[UUID7] = []
+    excluded: list[MapFlag] = []
 
     for raw_map in maps:
         map_id = raw_map.mapcat_id
         filtered = raw_map
         try:
             raw_map.build()
-            for preprocessor in preprocessors:
-                filtered = preprocessor.preprocess(input_map=filtered)
+            flag = coadder.excluded_by(raw_map)
+            if flag is None and preprocessors:
+                for preprocessor in preprocessors:
+                    filtered = preprocessor.preprocess(input_map=filtered)
+                flag = coadder.excluded_by(filtered)
+            if flag is not None:
+                log.info("stream_coadd.map_excluded", mapcat_id=map_id, flag=str(flag))
+                excluded.append(
+                    MapFlag(code="input_excluded", detail=f"{map_id}: {flag}")
+                )
+                failed_map_ids.append(map_id)
+                continue
 
+            ## Checked above; do not check the flags of the running coadd.
             running = (
-                coadder.coadd_maps([filtered])
+                coadder.coadd_maps([filtered], check_flags=False)
                 if running is None
-                else coadder.coadd_maps([running, filtered])
+                else coadder.coadd_maps([running, filtered], check_flags=False)
             )
         except Exception:
             failed_map_ids.append(map_id)
@@ -363,6 +424,11 @@ def stream_coadd(
         )
 
         del raw_map, filtered
+
+    ## coadd_maps() makes a new coadd for each merge: add these at the end.
+    if running is not None:
+        for flag in excluded:
+            running.add_flag(flag)
 
     return running, map_ids, failed_map_ids
 
@@ -392,11 +458,13 @@ class IntensityMapCoadder(MapCoadder):
         frequencies: list[str] | None = None,
         arrays: list[str] | None = None,
         instrument: str | None = None,
+        input_flag_filter: FlagFilter | None = None,
         log: FilteringBoundLogger | None = None,
     ):
         self.frequencies = frequencies
         self.arrays = arrays if arrays is not None else ["coadd"]
         self.instrument = instrument
+        self.input_flag_filter = input_flag_filter or FlagFilter()
         self.log = log or structlog.get_logger()
 
     def group_maps(
@@ -473,15 +541,20 @@ class IntensityMapCoadder(MapCoadder):
                 if not valid_input_maps:
                     continue
 
-                coadded_maps.append(self.coadd_maps(valid_input_maps))
+                coadd = self.coadd_maps(valid_input_maps)
+                if coadd is not None:
+                    coadded_maps.append(coadd)
 
         return coadded_maps
 
     def coadd_maps(
-        self, valid_input_maps: list[ProcessableMap]
-    ) -> CoaddedIntensityAndInverseVarianceMap:
+        self, valid_input_maps: list[ProcessableMap], check_flags: bool = True
+    ) -> CoaddedIntensityAndInverseVarianceMap | None:
+        valid_input_maps, excluded = self.select_inputs(valid_input_maps, check_flags)
+        if not valid_input_maps:
+            self.log.warning("intensitymapcoadder.coadd.all_inputs_excluded")
+            return None
         base_map = valid_input_maps[0]
-        base_map.build()
         freq = base_map.frequency
         arr = _combined_array_label(valid_input_maps)
 
@@ -511,10 +584,11 @@ class IntensityMapCoadder(MapCoadder):
             frequency=freq,
             array=arr,
         )
+        for flag in excluded:
+            coadd.add_flag(flag)
 
         if len(valid_input_maps) > 1:
             for sourcemap in valid_input_maps[1:]:
-                sourcemap.build()
                 self.log.info(
                     "intensitymapcoadder.source_map.built",
                     map_start_time=sourcemap.observation_start,
@@ -556,6 +630,7 @@ class IntensityMapCoadder(MapCoadder):
             self.log.warning(
                 "intensitymapcoadder.coadd.single_map_warning", n_maps_coadded=1
             )
+            coadd.add_flag(MapFlag(code="single_map_coadd"))
 
         with np.errstate(divide="ignore", invalid="ignore"):
             coadded_intensity = coadd.intensity / coadd.inverse_variance

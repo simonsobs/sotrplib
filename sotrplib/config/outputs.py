@@ -3,9 +3,10 @@ from pathlib import Path
 from typing import Literal
 
 from lightcurvedb.config import Settings as LightcurveDBSettings
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from structlog.types import FilteringBoundLogger
 
+from sotrplib.flags import FlagFilter
 from sotrplib.outputs.core import (
     CutoutImageOutput,
     JSONMapMatchOutput,
@@ -47,10 +48,12 @@ class MapOutputConfig(OutputConfig):
     output_type: Literal["maps"] = "maps"
     directory: Path
     fields: list[str]
+    stage: Literal["filtered", "processed"] = "processed"
+    "Save filtered rho/kappa before finalization, or final products after processing."
 
     def to_output(self, log: FilteringBoundLogger | None = None) -> MapOutputSerializer:
         return MapOutputSerializer(
-            directory=self.directory, field_ids=self.fields, log=log
+            directory=self.directory, field_ids=self.fields, log=log, stage=self.stage
         )
 
 
@@ -67,12 +70,15 @@ class LightServeOutputConfig(OutputConfig):
     hostname: str
     token_tag: str | None = None
     identity_server: str | None = None
+    flag_filter: FlagFilter = Field(default_factory=FlagFilter)
+    "Measurements to exclude by flag. The default excludes nothing."
 
     def to_output(self, log: FilteringBoundLogger | None = None) -> SourceOutput:
         return LightServeOutput(
             hostname=self.hostname,
             token_tag=self.token_tag,
             identity_server=self.identity_server,
+            flag_filter=self.flag_filter,
             log=log,
         )
 
@@ -89,6 +95,12 @@ class LightcurveDBOutputConfig(OutputConfig):
     "The telescope of the instruments that the output creates."
     instrument: str = "latr"
     "The instrument name of the instruments that the output creates."
+    mapcat_catalog: str = "default"
+    "Stable name of the MapCat archive. Use the same value in live and historical processing."
+    photometry_product: str = "forced"
+    "Name of the photometry product used to identify retries of a measurement."
+    flag_filter: FlagFilter = Field(default_factory=FlagFilter)
+    "Measurements to exclude by flag. The default excludes nothing."
 
     def to_output(self, log: FilteringBoundLogger | None = None) -> SourceOutput:
         settings = LightcurveDBSettings(**(self.override_settings or {}))
@@ -98,6 +110,9 @@ class LightcurveDBOutputConfig(OutputConfig):
             create_instruments=self.create_instruments,
             telescope=self.telescope,
             instrument=self.instrument,
+            mapcat_catalog=self.mapcat_catalog,
+            photometry_product=self.photometry_product,
+            flag_filter=self.flag_filter,
             log=log,
         )
 
@@ -108,6 +123,11 @@ class ParquetOutputConfig(OutputConfig):
     output_source_candidates: bool = True
     output_transient_candidates: bool = True
     output_noise_candidates: bool = False
+    mapcat_catalog: str = "default"
+    photometry_product: str = "forced"
+    blind_photometry_product: str = "blind"
+    flag_filter: FlagFilter = Field(default_factory=FlagFilter)
+    "Measurements to exclude by flag. The default excludes nothing."
 
     def to_output(self, log: FilteringBoundLogger | None = None) -> ParquetOutput:
         return ParquetOutput(
@@ -115,6 +135,10 @@ class ParquetOutputConfig(OutputConfig):
             output_source_candidates=self.output_source_candidates,
             output_transient_candidates=self.output_transient_candidates,
             output_noise_candidates=self.output_noise_candidates,
+            mapcat_catalog=self.mapcat_catalog,
+            photometry_product=self.photometry_product,
+            blind_photometry_product=self.blind_photometry_product,
+            flag_filter=self.flag_filter,
             log=log,
         )
 

@@ -166,12 +166,13 @@ def measure_map(
             return None
 
         input_map.finalize()
+        input_map.flag_missing_time_map()
         target = RegisteredSource(ra=position.ra, dec=position.dec, source_id=source_id)
         (measurement,) = fitter.fit_sources(
             input_map, [target], pointing_model, show_progress=False
         )
-        if input_map.time_mean is None:
-            measurement.flags = [*(measurement.flags or []), "no_time_map"]
+        for flag in input_map.flags:
+            measurement.add_flag(flag)
         return measurement
     finally:
         input_map.release()
@@ -206,8 +207,7 @@ async def process_map(
     ):
         return {
             "outcome": "fit_failed",
-            "flags": measurement.flags or [],
-            "reason": measurement.fit_failure_reason,
+            "flags": [str(flag) for flag in measurement.flags],
         }
     midpoint = row.start_time + (row.stop_time - row.start_time) / 2
     converted = output.convert_measurement(

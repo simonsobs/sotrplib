@@ -20,6 +20,9 @@ from lightcurvedb.models.pointing import (
 from pixell import enmap
 from structlog.types import FilteringBoundLogger
 
+from sotrplib.flags import MapFlag
+from sotrplib.utils.utils import get_fwhm
+
 if TYPE_CHECKING:
     from sotrplib.maps.core import ProcessableMap
     from sotrplib.sources.sources import RegisteredSource
@@ -34,6 +37,44 @@ class MapPointingOffset(ABC):
 
     pointing_sources: list["RegisteredSource"] | None = None
     pointing_model: PointingModel | None = None
+    max_residual_rms_fwhm: float | None = None
+
+    def residuals_flag(
+        self,
+        stats: PointingModelStats,
+        fwhm: u.Quantity | None = None,
+        *,
+        input_map: "ProcessableMap | None" = None,
+    ) -> MapFlag | None:
+        """
+        map.pointing_residuals_high if the rms of the residuals
+        (hypot of the RA and Dec stddev) is more than max_residual_rms_fwhm * fwhm.
+        """
+        if (
+            self.max_residual_rms_fwhm is None
+            or stats.stddev_ra_offset is None
+            or stats.stddev_dec_offset is None
+        ):
+            return None
+        if fwhm is None:
+            if input_map is None or input_map.frequency is None:
+                return None
+            try:
+                fwhm = get_fwhm(
+                    freq=input_map.frequency,
+                    arr=input_map.array,
+                    instrument=input_map.instrument,
+                )
+            except KeyError:
+                return None
+        rms = np.hypot(stats.stddev_ra_offset, stats.stddev_dec_offset)
+        if rms <= self.max_residual_rms_fwhm * fwhm:
+            return None
+        return MapFlag(
+            code="pointing_residuals_high",
+            detail=f"rms={rms.to_value(u.arcsec):.1f} arcsec, "
+            f"fwhm={fwhm.to_value(u.arcsec):.1f} arcsec",
+        )
 
     def build_model(self, pointing_sources: list["RegisteredSource"] | None = None):
         """Calculate the pointing offset model based on the provided sources."""
@@ -82,8 +123,10 @@ class ConstantPointingOffset(MapPointingOffset):
         sigma_clip_level: float = 3.0,
         pointing_sources: list["RegisteredSource"] | None = None,
         avg_method: Literal["mean", "median"] = "mean",
+        max_residual_rms_fwhm: float | None = 1.0,
         log: FilteringBoundLogger | None = None,
     ):
+        self.max_residual_rms_fwhm = max_residual_rms_fwhm
         self.ra_offset = 0.0 * u.deg
         self.dec_offset = 0.0 * u.deg
         self.min_snr = min_snr
@@ -201,8 +244,10 @@ class PolynomialPointingOffset(MapPointingOffset):
         pointing_sources: list["RegisteredSource"] | None = None,
         poly_order: int = 3,
         max_snr_weight: float = 100.0,
+        max_residual_rms_fwhm: float | None = 1.0,
         log: FilteringBoundLogger | None = None,
     ):
+        self.max_residual_rms_fwhm = max_residual_rms_fwhm
         self.min_snr = min_snr
         self.min_num = min_num
         self.sigma_clip_level = sigma_clip_level
@@ -292,7 +337,19 @@ class PolynomialPointingOffset(MapPointingOffset):
             coeffs_dec=self.pointing_model.dec_model_coefficients.coeffs,
         )
 
-        self.pointing_stats = self.pointing_model.calculate_statistics(meas_pos)
+        ## Residual = measured offset - model offset. mapcat calculate_statistics
+        ## gives the scatter of the model offsets, not of the residuals.
+        used = ~masked
+        ra_coeffs, dec_coeffs = self.pointing_model.extract_coefficients()
+        model_dra = self.pointing_model.model_fn(meas_pos.ra, meas_pos.dec, ra_coeffs)
+        model_ddec = self.pointing_model.model_fn(meas_pos.ra, meas_pos.dec, dec_coeffs)
+        self.pointing_stats = PointingModelStats(
+            mean_ra_offset=np.mean(dra[used]) * u.deg,
+            mean_dec_offset=np.mean(ddec[used]) * u.deg,
+            stddev_ra_offset=np.std(dra[used] * u.deg - model_dra),
+            stddev_dec_offset=np.std(ddec[used] * u.deg - model_ddec),
+            n_sources=int(used.sum()),
+        )
 
         return self.pointing_model, self.pointing_stats
 

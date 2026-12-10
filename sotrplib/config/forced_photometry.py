@@ -54,6 +54,8 @@ class LmfitGaussianFitterConfig(ForcedPhotometryConfig):
     min_flux: AstroPydanticQuantity[u.Jy] | None = None
     goodness_of_fit_threshold: float | None = None
     poor_weights: PoorWeightsCriteria | None = None
+    wide_fit_fwhm_ratio: float | None = 3.0
+    "A fit wider than this, in units of the beam FWHM, gets the wide_fit flag. None: no check."
 
     def to_forced_photometry(
         self, log: FilteringBoundLogger | None = None
@@ -69,6 +71,7 @@ class LmfitGaussianFitterConfig(ForcedPhotometryConfig):
             goodness_of_fit_threshold=self.goodness_of_fit_threshold,
             min_flux=self.min_flux,
             poor_weights=self.poor_weights,
+            wide_fit_fwhm_ratio=self.wide_fit_fwhm_ratio,
             log=log,
         )
 
@@ -81,6 +84,8 @@ class Lmfit2DGaussianPointingConfig(ForcedPhotometryConfig):
     allowable_center_offset: AstroPydanticQuantity[u.arcmin] = u.Quantity(3.0, "arcmin")
     near_source_rel_flux_limit: float = 0.3
     goodness_of_fit_threshold: float | None = None
+    wide_fit_fwhm_ratio: float | None = 3.0
+    "A fit wider than this, in units of the beam FWHM, gets the wide_fit flag. None: no check."
 
     def to_forced_photometry(
         self, log: FilteringBoundLogger | None = None
@@ -93,6 +98,7 @@ class Lmfit2DGaussianPointingConfig(ForcedPhotometryConfig):
             allowable_center_offset=self.allowable_center_offset,
             near_source_rel_flux_limit=self.near_source_rel_flux_limit,
             goodness_of_fit_threshold=self.goodness_of_fit_threshold,
+            wide_fit_fwhm_ratio=self.wide_fit_fwhm_ratio,
             log=log,
         )
 

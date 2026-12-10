@@ -167,6 +167,11 @@ measurement UUID and assignment as their flux. The assignment codes are
 2 for a catalog-matched blind detection (including a flare), and 3 for
 noise when `output_noise_candidates` is enabled.
 
+Each Parquet measurement from a registered MapCat map includes the map UUID,
+map type, catalog and photometry product. Set `mapcat_catalog` to the same name
+used by the historical worker for these maps. Forced and blind measurements
+default to `photometry_product=forced` and `blind_photometry_product=blind`.
+
 SOCat and LightcurveDB share the same source UUID. The database, HTTP and
 Parquet outputs preserve that UUID on flux measurements and cutouts. External
 catalogs with string or integer keys supply them in `catalog_idx` to receive
@@ -213,7 +218,8 @@ queued run, omit `--poll-seconds` and optionally specify `--extraction-id RUN_UU
 The run directory records the source, the cutoff, and selected MapCat IDs in
 `manifest.json`. Each attempt writes an `outcomes-*.jsonl` report. The worker
 skips maps with usable flux already recorded for that source, catalog, and
-photometry product. A reviewed blind detection with only a map ID counts toward
+photometry product. Match `--mapcat-catalog` and `--photometry-product` to
+live processing when both should share measurement identity. A reviewed blind detection with only a map ID counts toward
 the `default` catalog and `forced` product.
 
 After resolving any file or database errors, requeue the failed run with

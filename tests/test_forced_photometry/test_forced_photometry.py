@@ -5,8 +5,9 @@ from astropy import units as u
 from astropy.time import Time, TimeDelta
 from pixell import enmap
 
+from sotrplib.flags import ForcedPhotometryFlag
 from sotrplib.maps.maps import make_model_source_map
-from sotrplib.maps.weights import POOR_WEIGHTS_CENTER, PoorWeightsCriteria
+from sotrplib.maps.weights import PoorWeightsCriteria
 from sotrplib.sims.maps import SimulatedMap, SimulationParameters
 from sotrplib.sims.sources.core import (
     RandomSourceSimulation,
@@ -365,25 +366,33 @@ def test_lmfit_flux_is_map_value_at_fitted_position(map_with_single_source):
 @pytest.mark.parametrize("fwhm_major,flagged", [(2.2, False), (8.0, True)])
 def test_lmfit_wide_fit_flag(fwhm_major, flagged):
     input_map, source, _ = _map_with_gaussian(0.0 * u.deg, fwhm_major, 2.2, 0.0)
-    result, _ = _fit_and_model(input_map, source)
-    assert ("wide_fit" in result.flags) == flagged
+    result, _ = _fit_and_model(input_map, source, wide_fit_fwhm_ratio=3.0)
+    assert result.has_flag("forced.wide_fit") == flagged
+    assert not result.fit_failed
 
 
-def test_lmfit_error_is_map_noise(map_with_single_source):
-    input_map, sources = map_with_single_source
-    forced_photometry = TwoDGaussianFitter(mode="lmfit")
-    catalog = RegisteredSourceCatalog(sources=[])
-    catalog.add_sources(sources=sources)
-    catalog.valid_fluxes = [s.source_id for s in sources]
-    results = forced_photometry.force(input_map=input_map, catalogs=[catalog])
-
-    ## the flux error is the map noise (flux / SNR) at the source position,
-    ## not the lmfit error
-    pos = np.array([[results[0].dec.to_value(u.rad)], [results[0].ra.to_value(u.rad)]])
-    noise = input_map.flux.at(pos, mode="nn")[0] / input_map.snr.at(pos, mode="nn")[0]
-    assert results[0].err_flux.to_value(input_map.flux_units) == pytest.approx(noise)
-    assert results[0].snr == pytest.approx(
-        (results[0].flux / results[0].err_flux).to_value(u.dimensionless_unscaled)
+@pytest.mark.parametrize("mode", ["lmfit", "spline", "nn"])
+def test_forced_flux_error_is_noise_at_measurement_position(mode):
+    input_map, source, _ = _map_with_gaussian(0 * u.deg, 2.2, 2.2, 0.0)
+    x = np.arange(input_map.flux.shape[-1])
+    noise = enmap.samewcs(
+        np.broadcast_to(0.01 * (1 + 0.3 * np.sin(x * 0.3)), input_map.flux.shape),
+        input_map.flux,
+    )
+    input_map.snr[...] = input_map.flux / noise
+    fitter = TwoDGaussianFitter() if mode == "lmfit" else SimpleForcedPhotometry(mode)
+    (result,) = fitter.force(input_map, [_catalog([source])])
+    dec, ra = result.dec.to_value(u.rad), result.ra.to_value(u.rad)
+    if mode == "lmfit":
+        dec -= result.offset_dec.to_value(u.rad)
+        ra -= result.offset_ra.to_value(u.rad) / np.cos(dec)
+    interp = "nn" if mode == "nn" else "spline"
+    expected = noise.at(np.array([[dec], [ra]]), mode=interp)[0]
+    assert result.err_flux.to_value(input_map.flux_units) == pytest.approx(
+        expected, rel=1e-3
+    )
+    assert result.snr == pytest.approx(
+        (result.flux / result.err_flux).to_value(u.dimensionless_unscaled)
     )
 
 
@@ -457,7 +466,7 @@ def test_lmfit_poor_weights_flagged(map_with_single_source):
     results = forced_photometry.force(input_map=input_map, catalogs=[_catalog(sources)])
 
     assert len(results) == 1
-    assert POOR_WEIGHTS_CENTER in results[0].flags
+    assert results[0].has_flag("map.poor_weights_center")
     ## flag only; the fit is still done
     assert not results[0].fit_failed
 
@@ -470,7 +479,7 @@ def test_lmfit_poor_weights_disabled(map_with_single_source):
     results = forced_photometry.force(input_map=input_map, catalogs=[_catalog(sources)])
 
     assert len(results) == 1
-    assert not any(f.startswith("poor_weights") for f in results[0].flags)
+    assert not any(f.code.startswith("poor_weights") for f in results[0].flags)
 
 
 def test_lmfit_poor_weights_without_weight_map(map_with_single_source):
@@ -483,7 +492,7 @@ def test_lmfit_poor_weights_without_weight_map(map_with_single_source):
     results = forced_photometry.force(input_map=input_map, catalogs=[_catalog(sources)])
 
     assert len(results) == 1
-    assert not any(f.startswith("poor_weights") for f in results[0].flags)
+    assert not any(f.code.startswith("poor_weights") for f in results[0].flags)
 
 
 def test_lmfit_source_gets_free_fit(map_with_single_source):
@@ -525,7 +534,9 @@ def test_lmfit_failed_free_fit_falls_back(
     def fail_free_fit(self):
         if self.force_center:
             return original_fit(self)
-        return GaussianFitParameters(failed=True, failure_reason="lmfit_fit_failed")
+        return GaussianFitParameters(
+            failure=ForcedPhotometryFlag(code="fit_failed", detail="test")
+        )
 
     monkeypatch.setattr(LmFitGaussian2DFitter, "fit", fail_free_fit)
     results = gaussian_fit(
@@ -536,6 +547,7 @@ def test_lmfit_failed_free_fit_falls_back(
         fwhm=2.2 * u.arcmin,
     )
     assert results[0].fit_failed != fixed_fit_on_failure
+    assert results[0].has_flag("forced.fit_failed") != fixed_fit_on_failure
     if fixed_fit_on_failure:
         assert results[0].fit_params["forced_center"]
 
@@ -634,13 +646,14 @@ def _map_with_gaussian(
     return input_map, source, image
 
 
-def _fit_and_model(input_map, source, reproject=False):
+def _fit_and_model(input_map, source, reproject=False, wide_fit_fwhm_ratio=None):
     catalog = RegisteredSourceCatalog(sources=[])
     catalog.add_sources(sources=[source])
     catalog.valid_fluxes = [source.source_id]
     result = TwoDGaussianFitter(
         mode="lmfit",
         reproject_thumbnails=reproject,
+        wide_fit_fwhm_ratio=wide_fit_fwhm_ratio,
     ).force(input_map=input_map, catalogs=[catalog])[0]
     model = make_model_source_map(
         input_map.flux,
@@ -707,3 +720,43 @@ def test_rotated_fit_widths_are_on_the_sky(center_dec, position_angle, reproject
     )
     assert widths == pytest.approx([2.2, 4.0], abs=0.1)
     assert np.abs(image - model).max() < 0.2
+
+
+def test_lmfit_wide_fit_ratio_none_disables_flag():
+    input_map, source, _ = _map_with_gaussian(0.0 * u.deg, 8.0, 2.2, 0.0)
+    catalog = RegisteredSourceCatalog(sources=[])
+    catalog.add_sources(sources=[source])
+    catalog.valid_fluxes = [source.source_id]
+    result = TwoDGaussianFitter(mode="lmfit", wide_fit_fwhm_ratio=None).force(
+        input_map=input_map, catalogs=[catalog]
+    )[0]
+    assert not result.fit_failed
+    assert not result.has_flag("forced.wide_fit")
+
+
+def test_lmfit_outside_map_flag(map_with_single_source):
+    input_map, sources = map_with_single_source
+    results = gaussian_fit(
+        input_map,
+        source_list=[x.model_copy() for x in sources],
+        thumbnail_half_width=50.0 * u.deg,
+        fwhm=2.2 * u.arcmin,
+    )
+    assert results[0].fit_failed
+    assert results[0].has_flag("forced.outside_map")
+    assert results[0].fit_params["failure"]["code"] == "outside_map"
+
+
+def test_configs_set_wide_fit_fwhm_ratio():
+    from sotrplib.config.forced_photometry import (
+        Lmfit2DGaussianPointingConfig,
+        LmfitGaussianFitterConfig,
+    )
+
+    assert LmfitGaussianFitterConfig().to_forced_photometry().wide_fit_fwhm_ratio == 3.0
+    assert (
+        Lmfit2DGaussianPointingConfig().to_forced_photometry().wide_fit_fwhm_ratio
+        == 3.0
+    )
+    config = LmfitGaussianFitterConfig(wide_fit_fwhm_ratio=None)
+    assert config.to_forced_photometry().wide_fit_fwhm_ratio is None
