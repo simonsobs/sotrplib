@@ -166,6 +166,19 @@ class LightcurveDBOutput(SourceOutput):
             )
             return None
 
+        return self.convert_measurement(
+            input_measurement, source_id, map_time=map_time, mapcat_id=mapcat_id
+        )
+
+    def convert_measurement(
+        self,
+        input_measurement: MeasuredSource,
+        source_id: UUID,
+        *,
+        map_time: Time | None = None,
+        mapcat_id: UUID | None = None,
+    ) -> tuple[FluxMeasurement, Cutout | None] | None:
+        """Convert a measurement for a known canonical LightcurveDB source."""
         if input_measurement.frequency is None or input_measurement.array is None:
             self.log.warning(
                 "lightcurvedb.output.skipping_source_no_frequency_or_array",
@@ -247,9 +260,13 @@ class LightcurveDBOutput(SourceOutput):
                     )
                 ),
                 units=(
-                    input_measurement.flux.unit.to_string()
-                    if input_measurement.flux is not None
-                    else "Jy"
+                    input_measurement.thumbnail_unit.to_string()
+                    if input_measurement.thumbnail_unit is not None
+                    else (
+                        input_measurement.flux.unit.to_string()
+                        if input_measurement.flux is not None
+                        else "Jy"
+                    )
                 ),
                 frequency=frequency,
                 module=module,
@@ -288,7 +305,7 @@ class LightcurveDBOutput(SourceOutput):
 
         return flux_measurements, cutouts
 
-    async def _create_missing_instruments(
+    async def create_missing_instruments(
         self, backend, flux_measurements: list[FluxMeasurement]
     ) -> None:
         """
@@ -302,14 +319,16 @@ class LightcurveDBOutput(SourceOutput):
             try:
                 await backend.instruments.get(frequency=frequency, module=module)
             except InstrumentNotFoundException:
-                await backend.instruments.create(
-                    Instrument(
-                        frequency=frequency,
-                        module=module,
-                        telescope=self.telescope,
-                        instrument=self.instrument,
-                        details={"created_by": "sotrplib"},
-                    )
+                await backend.instruments.create_batch(
+                    [
+                        Instrument(
+                            frequency=frequency,
+                            module=module,
+                            telescope=self.telescope,
+                            instrument=self.instrument,
+                            details={"created_by": "sotrplib"},
+                        )
+                    ]
                 )
                 await self.log.ainfo(
                     "lightcurvedb.output.created_instrument",
@@ -324,7 +343,7 @@ class LightcurveDBOutput(SourceOutput):
     ) -> int:
         async with self.settings.backend as backend:
             if self.create_instruments:
-                await self._create_missing_instruments(backend, flux_measurements)
+                await self.create_missing_instruments(backend, flux_measurements)
             create_for_map = getattr(backend.fluxes, "create_for_map", None)
             legacy_fluxes = []
             legacy_cutouts = []
