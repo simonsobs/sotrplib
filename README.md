@@ -205,6 +205,23 @@ Use a persistent run directory shared by all worker instances.
 sotrp-historical-extract --run-root /path/to/runs --poll-seconds 30
 ```
 
+To run the worker in Docker, build the image from the SOTRPLib checkout with
+the matching LightcurveDB checkout as a named build context.
+
+```sh
+docker buildx build --load --tag sotrplib-historical-worker \
+  --build-context workspace-lightcurvedb=../lightcurvedb .
+docker run --rm --env-file worker.env \
+  -e MAPCAT_DEPTH_ONE_PARENT=/data/depth1 \
+  --mount type=bind,src=/path/to/depth1,dst=/data/depth1,readonly \
+  --mount type=volume,src=historical-extraction-runs,dst=/data/extraction-runs \
+  sotrplib-historical-worker
+```
+
+Put the `LIGHTCURVEDB_*` settings in `worker.env` and use a database hostname
+reachable from inside the container. Mount any absolute FITS paths recorded in
+the catalog at those same paths inside the container.
+
 The worker polls for extractions queued during novel-source review. To process one
 queued run, omit `--poll-seconds` and optionally specify `--extraction-id RUN_UUID`.
 The run directory records the source, the cutoff, and selected MapCat IDs in
