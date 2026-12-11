@@ -237,8 +237,9 @@ def convert_outstruct_to_measured_source_objects(
     """
     outlist = []
     for struct in output_struct.values():
-        ms = MeasuredSource(**struct)
-        ms.measurement_type = "blind"
+        ms = MeasuredSource(
+            **struct, source_id=uuid7.create(), measurement_type="blind"
+        )
         ms.frequency = get_frequency(inmap.frequency) if inmap else None
         ms.instrument = inmap.instrument if inmap else None
         ms.array = inmap.array if inmap else None

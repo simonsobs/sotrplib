@@ -398,9 +398,6 @@ def sift(
                 except Exception:
                     log.info("sift.gaia_match.failed")
                     pass
-            # TODO: may have to add radec to source name to make it unique
-            ## give the transient candidate source a name indicating that it is a transient
-            source_measurement.source_id = "-T".join(source_string_name.split("-S"))
             transient_candidates.append(source_measurement)
             log.info("sift.transient_candidate", transient_cand=source_measurement)
 

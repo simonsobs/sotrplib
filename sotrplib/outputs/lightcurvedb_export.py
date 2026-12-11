@@ -7,12 +7,9 @@ to prove the shape is correct.
 resolve to a stable identity to key a lightcurvedb `Source` on:
   - `forced_photometry` rows always carry their own `source_id` (a socat
     catalog name, e.g. "ACT-S J0058.5+0620").
-  - `transient_candidates` rows have `source_id = None` (they're blind
-    detections); instead they resolve to either the sifter's own
-    crossmatch (a known source caught flaring -- reuses the *same*
-    catalog name, and thus the same registered Source, as its
-    forced_photometry measurements) or, if uncrossmatched, the pipeline's
-    own auto-generated transient name (e.g. "SO-T J023444+0757.9").
+  - `transient_candidates` resolve to the sifter's crossmatch when present
+    so flares share the source used by forced photometry. Unmatched
+    transients use their detection's source UUID or legacy transient name.
 `source_candidates`/`noise_candidates` rows have neither and are skipped.
 
 Flux measurements (and, where a thumbnail survived flattening, cutouts) are
@@ -55,26 +52,22 @@ ELIGIBLE_CATEGORIES = ("forced_photometry", "transient_candidates")
 
 def resolve_source_identity(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Add `_identity_name`/`_identity_socat_id` columns: own `source_id` if
-    set (forced_photometry, and any already-named transient), else the
-    sifter's crossmatch identity (a transient caught matching a known
-    source), so both categories can be grouped into `Source`s uniformly --
-    and a source flaring under both paths collapses onto the same Source.
+    Resolve transient crossmatches to the catalog source. Otherwise use the
+    row's source ID, falling back to a crossmatch if the ID is missing.
     """
     names = []
     socat_ids = []
-    for source_id, n_crossmatches, crossmatches in zip(
-        df["source_id"], df["n_crossmatches"], df["crossmatches"]
+    for category, source_id, n_crossmatches, crossmatches in zip(
+        df["category"], df["source_id"], df["n_crossmatches"], df["crossmatches"]
     ):
-        if pd.notna(source_id):
-            names.append(source_id)
-            socat_ids.append(None)
-        elif n_crossmatches:
+        if n_crossmatches and (
+            category == "transient_candidates" or pd.isna(source_id)
+        ):
             cm = json.loads(crossmatches)[0]
             names.append(cm["source_id"])
             socat_ids.append(cm.get("catalog_idx"))
         else:
-            names.append(None)
+            names.append(source_id)
             socat_ids.append(None)
 
     out = df.copy()

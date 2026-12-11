@@ -9,6 +9,7 @@ from uuid import UUID
 import pandas as pd
 import pytest
 import uuid7
+from astropy import units as u
 from astropy.time import TimezoneInfo
 from lightcurvedb.storage.parquet.flux import PandasFluxMeasurementStorage
 
@@ -22,6 +23,7 @@ from sotrplib.flags import (
 )
 from sotrplib.outputs.parquet import ParquetOutput
 from sotrplib.sifter.core import SifterResult
+from sotrplib.sources.finding import convert_outstruct_to_measured_source_objects
 
 from .helpers import make_candidate
 
@@ -137,10 +139,48 @@ def test_create_sifter_lightcurve_filters_noise(output, candidate, include_noise
     assert lightcurve["measurement_id"].tolist() == expected_ids
     assert lightcurve["assignment"].tolist() == ([2, 2, 3] if include_noise else [2, 2])
     if include_noise:
-        assert lightcurve.iloc[-1]["source_id"] == noise.measurement_id
+        source_id = lightcurve.iloc[-1]["source_id"]
+        assert source_id.version == 7
+        assert source_id != noise.measurement_id
+        assert source_id != candidate.crossmatches[0].catalog_idx
         assert lightcurve.iloc[-1]["extra"]["catalog_source_id"] == str(
             candidate.crossmatches[0].catalog_idx
         )
+
+
+def test_output_assigns_uuid7_to_standalone_blind_detections(
+    tmp_path, output, candidate
+):
+    peak = {
+        "ra": candidate.ra,
+        "dec": candidate.dec,
+        "peakval": candidate.flux,
+        "peaksig": 42.0,
+        "semimajor_sigma": 1 * u.arcmin,
+        "semiminor_sigma": 1 * u.arcmin,
+        "orientation": 0 * u.deg,
+    }
+    transient, noise = convert_outstruct_to_measured_source_objects({0: peak, 1: peak})
+    noise.crossmatches = candidate.crossmatches
+    detections = [transient, noise]
+    for detection in detections:
+        detection.thumbnail = candidate.thumbnail
+        detection.thumbnail_unit = candidate.thumbnail_unit
+    expected_ids = [detection.source_id for detection in detections]
+
+    output.output_noise_candidates = True
+    output.output([], SifterResult([], [transient], [noise]), "blind")
+
+    lightcurves = pd.read_parquet(tmp_path / "blind_lightcurves.parquet")
+    cutouts = pd.read_parquet(tmp_path / "blind_cutouts.parquet")
+    source_ids = parquet_source_ids(lightcurves)
+    assert source_ids == parquet_source_ids(cutouts) == expected_ids
+    assert lightcurves["assignment"].tolist() == [1, 3]
+    assert lightcurves["measurement_id"].tolist() == cutouts["measurement_id"].tolist()
+    assert len(set(source_ids)) == 2
+    for source_id, detection in zip(source_ids, detections):
+        assert source_id.version == 7
+        assert source_id != detection.measurement_id
 
 
 @pytest.mark.parametrize("populated", [True, False])

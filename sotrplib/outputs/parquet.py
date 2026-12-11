@@ -10,6 +10,7 @@ from uuid import UUID
 
 import numpy as np
 import pandas as pd
+import uuid7
 from astropy.time import TimezoneInfo
 from lightcurvedb.models import PhotometryAssignment
 from structlog import get_logger
@@ -73,16 +74,21 @@ def measurement_source_id(
     assignment: PhotometryAssignment = PhotometryAssignment.FORCED,
 ) -> UUID:
     """Use the catalog, candidate or map-match group UUID for this observation."""
-    if assignment == PhotometryAssignment.NOISE:
-        return source.measurement_id
-    if source.crossmatches:
-        return catalog_id(source.crossmatches[0])
+    if assignment != PhotometryAssignment.NOISE:
+        if source.crossmatches:
+            return catalog_id(source.crossmatches[0])
+        if source.group_id is not None:
+            return source.group_id
     if source.source_id is not None:
         try:
             return UUID(str(source.source_id))
         except ValueError:
             pass
-    return source.group_id or source.measurement_id
+    if assignment == PhotometryAssignment.FORCED and source.measurement_type != "blind":
+        return source.measurement_id
+    # Older detections may carry a name or have no source ID.
+    source.source_id = uuid7.create()
+    return source.source_id
 
 
 class ParquetOutput(SourceOutput):

@@ -225,7 +225,12 @@ def test_ingest_round_trips_through_a_real_backend(tmp_path):
     assert stored_cutouts[0].data == [[1.0, 2.0], [3.0, 4.0]]
 
 
-def test_transient_candidate_crossmatched_to_known_source_shares_its_source():
+@pytest.mark.parametrize(
+    "blind_source_id", [None, "019b0000-0000-7000-8000-000000000001"]
+)
+def test_transient_candidate_crossmatched_to_known_source_shares_its_source(
+    blind_source_id,
+):
     """A blind detection that the sifter crossmatched to a known,
     already-forced-photometered source must collapse onto that same
     Source, not create a second one for the same physical object."""
@@ -234,7 +239,7 @@ def test_transient_candidate_crossmatched_to_known_source_shares_its_source():
         [
             _row(source_id="ACT-S J0058.5+0620", ra=14.6406, dec=6.3349, flux=340.0),
             _row(
-                source_id=None,
+                source_id=blind_source_id,
                 ra=14.6410,
                 dec=6.3350,
                 flux=900.0,  # a flare caught via blind search, not forced phot
