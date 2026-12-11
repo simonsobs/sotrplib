@@ -1,4 +1,4 @@
-from itertools import combinations
+from itertools import chain, combinations
 
 import numpy as np
 import uuid7
@@ -419,6 +419,9 @@ def sift(
         log = log.bind(updated_noise_candidates=len(new_noise_candidates))
         log.info("sift.recalc_snr")
     noise_candidates.extend(new_noise_candidates)
+
+    for candidate in chain(source_candidates, transient_candidates):
+        candidate.assign_catalog_source_id()
 
     log.info(
         "sift.final_counts",

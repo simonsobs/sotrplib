@@ -189,6 +189,18 @@ class MeasuredSource(RegisteredSource):
         """True if a forced photometry flag has BAD severity."""
         return is_bad(f for f in self.flags if isinstance(f, ForcedPhotometryFlag))
 
+    def assign_catalog_source_id(self) -> None:
+        """Use the existing UUID of the primary catalog match, when available."""
+        if not self.crossmatches:
+            return
+        match = self.crossmatches[0]
+        key = match.catalog_idx if match.catalog_idx is not None else match.source_id
+        try:
+            self.source_id = UUID(str(key))
+        except ValueError:
+            # Catalogs with non-UUID keys have no source UUID to copy.
+            pass
+
     def set_map(self, input_map: ProcessableMap) -> "MeasuredSource":
         """
         Record the map ID, type, and name for this measurement.

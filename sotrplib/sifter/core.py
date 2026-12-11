@@ -94,6 +94,7 @@ class SimpleCatalogSifter(SiftingProvider):
 
             if matches:
                 source.crossmatches = matches
+                source.assign_catalog_source_id()
                 log = log.bind(number_of_matches=len(matches))
                 log = log.info("sifter.simple.matched")
                 source_candidates.append(source)
