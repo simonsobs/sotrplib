@@ -12,21 +12,25 @@ import numpy as np
 import pytest
 import structlog
 from astropy import units as u
-from pixell import enmap
+from pixell import enmap, reproject
 from structlog.testing import capture_logs
 
+from sotrplib.sources.sources import RegisteredSource
 from sotrplib.sources.stacking import (
     InverseVarianceStacking,
     LinearBinning,
     LogBinning,
     MeanStacking,
     StackedStamp,
+    StackedStampMap,
     Stacker,
     Stamps,
     clean_stamps,
+    force_stacks,
+    stamp_half_width,
 )
 
-UTC = datetime.timezone.utc
+UTC = datetime.UTC
 T0 = datetime.datetime(2026, 1, 1, tzinfo=UTC)
 DAY = datetime.timedelta(days=1)
 
@@ -744,6 +748,21 @@ def test_stamp_reads_time_from_time_map(geometry):
     assert stamps.times == [day(5)]
 
 
+@pytest.mark.parametrize("missing", [0.0, np.nan])
+def test_stamp_time_is_nan_where_map_has_no_time(geometry, missing):
+    # A time map is 0 (or NaN) where the map does not cover the source.
+    shape, wcs = geometry
+    covered = _fake_map(geometry, enmap.full(shape, wcs, day(5).timestamp()))
+    not_covered = _fake_map(geometry, enmap.full(shape, wcs, missing))
+    stacker = Stacker(reader=_MapsReader([covered, not_covered]))
+
+    (stamps,) = stacker.stamp([_source()])
+
+    assert stamps.times[0] == day(5)
+    assert np.isnan(stamps.times[1])
+    assert clean_stamps(stamps).times == [day(5)]
+
+
 def test_stamp_raises_for_missing_time_map(geometry):
     shape, wcs = geometry
     good = _fake_map(geometry, enmap.full(shape, wcs, day(0).timestamp()))
@@ -764,3 +783,245 @@ def test_stack_raises_for_missing_time_map(geometry):
 
     with pytest.raises(ValueError, match="has no time map"):
         stacker.stack([_source()], MeanStacking(), ONE_BIN)
+
+
+# StackedStampMap and force_stacks
+
+FWHM = 2.2 * u.arcmin
+STAMP_RADIUS = 20 * u.arcmin
+
+
+def _sky_map_with_source(ra, dec, amplitude=2.0, res=0.5 * u.arcmin):
+    """A flux map in Jy with one beam-shaped source at (ra, dec), in degrees."""
+    shape, wcs = enmap.geometry(
+        pos=np.deg2rad([[dec - 2, ra - 2], [dec + 2, ra + 2]]),
+        res=res.to_value(u.rad),
+    )
+    dec_map, ra_map = enmap.posmap(shape, wcs)
+    r2 = (dec_map - np.deg2rad(dec)) ** 2 + (
+        (ra_map - np.deg2rad(ra)) * np.cos(np.deg2rad(dec))
+    ) ** 2
+    sigma = FWHM.to_value(u.rad) / (2 * np.sqrt(2 * np.log(2)))
+    return enmap.enmap(amplitude * np.exp(-r2 / (2 * sigma**2)), wcs)
+
+
+def _stacked_stamp(ra, dec, flux_map, ivar=100.0, n_stamps=3, dtype=np.float64):
+    """A StackedStamp from one map, cut as Stacker.stamp cuts it."""
+    stamp = reproject.thumbnails(
+        flux_map,
+        [np.deg2rad(dec), np.deg2rad(ra)],
+        r=STAMP_RADIUS.to_value(u.rad),
+    ).astype(dtype)
+    if n_stamps == 0:
+        flux = enmap.full(stamp.shape, stamp.wcs, np.nan)
+        ivar_map = enmap.zeros(stamp.shape, stamp.wcs)
+    else:
+        flux = stamp
+        ivar_map = enmap.full(stamp.shape, stamp.wcs, ivar)
+    return StackedStamp(
+        flux=flux,
+        ivar=ivar_map,
+        t_start=day(0),
+        t_end=day(1),
+        t_mid=day(0.5),
+        n_stamps=n_stamps,
+    )
+
+
+RA, DEC = 30.0, -20.0
+
+
+@pytest.fixture
+def source():
+    return RegisteredSource(ra=RA * u.deg, dec=DEC * u.deg, source_id="src0")
+
+
+@pytest.fixture
+def stacked(source):
+    return _stacked_stamp(RA, DEC, _sky_map_with_source(RA, DEC))
+
+
+def test_stacked_stamp_map_noise_is_inverse_sqrt_ivar(stacked):
+    stacked_map = StackedStampMap(stacked, frequency="f090", array="pa5")
+
+    np.testing.assert_allclose(stacked_map.noise, 0.1)
+    assert stacked_map.weights is stacked.ivar
+    assert stacked_map.flux_units == u.Jy
+    assert stacked_map.finalized
+
+
+def test_stacked_stamp_map_resolution_is_stamp_pixel(stacked):
+    stacked_map = StackedStampMap(stacked, frequency="f090", array="pa5")
+
+    # reproject.thumbnails uses half the pixel size of the input map.
+    assert u.isclose(stacked_map.map_resolution, 0.25 * u.arcmin)
+
+
+def test_stacked_stamp_map_times_are_bin_times():
+    stacked = _stacked_stamp(RA, DEC, _sky_map_with_source(RA, DEC), dtype=np.float32)
+    stacked_map = StackedStampMap(stacked, frequency="f090", array="pa5")
+
+    # float32 would round a unix time by approximately 100 s.
+    for time_map in (stacked_map.time_first, stacked_map.time_mean):
+        assert time_map.dtype == np.float64
+    np.testing.assert_array_equal(stacked_map.time_first, day(0).timestamp())
+    np.testing.assert_array_equal(stacked_map.time_mean, day(0.5).timestamp())
+    np.testing.assert_array_equal(stacked_map.time_last, day(1).timestamp())
+    _, t_mean, _ = stacked_map.get_pixel_times((10, 10))
+    assert t_mean.unix == pytest.approx(day(0.5).timestamp())
+
+
+def test_stacked_stamp_map_hits_are_pixels_with_data():
+    shape, wcs = enmap.geometry(pos=[[-0.01, -0.01], [0.01, 0.01]], res=0.001)
+    ivar = enmap.ones(shape, wcs)
+    ivar[0, 0] = 0
+    flux = enmap.ones(shape, wcs)
+    flux[1, 1] = np.nan
+    stacked = StackedStamp(flux, ivar, day(0), day(1), day(0.5), n_stamps=1)
+
+    hits = StackedStampMap(stacked, frequency="f090", array="pa5").hits
+
+    assert hits[0, 0] == 0
+    assert hits[1, 1] == 0
+    assert hits.sum() == hits.size - 2
+
+
+@pytest.mark.parametrize("fit_centroid", [False, True])
+def test_force_stacks_measures_flux_and_noise(source, stacked, fit_centroid):
+    ((measured,),) = force_stacks(
+        [[stacked]],
+        [source],
+        frequency="f090",
+        array="pa5",
+        fwhm=FWHM,
+        fit_centroid=fit_centroid,
+    )
+
+    assert not measured.fit_failed
+    assert u.isclose(measured.flux, 2.0 * u.Jy, rtol=1e-3)
+    assert u.isclose(measured.err_flux, 0.1 * u.Jy)
+    assert u.isclose(measured.snr * u.one, 20.0 * u.one, rtol=1e-3)
+
+
+def test_force_stacks_gives_catalog_position_and_bin_times(source, stacked):
+    ((measured,),) = force_stacks(
+        [[stacked]], [source], frequency="f090", array="pa5", fwhm=FWHM
+    )
+
+    assert measured.ra == RA * u.deg
+    assert measured.dec == DEC * u.deg
+    assert measured.crossmatches[0].ra == RA * u.deg
+    assert measured.crossmatches[0].dec == DEC * u.deg
+    assert measured.observation_start_time.unix == pytest.approx(day(0).timestamp())
+    assert measured.observation_mean_time.unix == pytest.approx(day(0.5).timestamp())
+    assert measured.observation_end_time.unix == pytest.approx(day(1).timestamp())
+
+
+def test_force_stacks_does_not_change_sources(source, stacked):
+    before = source.model_dump()
+
+    force_stacks([[stacked]], [source], frequency="f090", array="pa5", fwhm=FWHM)
+
+    assert source.model_dump() == before
+
+
+def test_force_stacks_offsets_are_on_sky_from_catalog_position(source):
+    # The true source is 1 arcmin east (on the sky) and 0.5 arcmin north of
+    # the catalog position. An offset is the catalog position minus the fit.
+    true_ra = RA + (1.0 / 60) / np.cos(np.deg2rad(DEC))
+    true_dec = DEC + 0.5 / 60
+    stacked = _stacked_stamp(RA, DEC, _sky_map_with_source(true_ra, true_dec))
+
+    ((measured,),) = force_stacks(
+        [[stacked]],
+        [source],
+        frequency="f090",
+        array="pa5",
+        fwhm=FWHM,
+        fit_centroid=True,
+        position_prior_width=None,
+    )
+
+    assert u.isclose(measured.offset_ra, -1.0 * u.arcmin, atol=0.01 * u.arcmin)
+    assert u.isclose(measured.offset_dec, -0.5 * u.arcmin, atol=0.01 * u.arcmin)
+    assert u.isclose(measured.flux, 2.0 * u.Jy, rtol=1e-3)
+
+
+def test_force_stacks_flags_empty_bins_and_keeps_alignment(source, stacked):
+    empty = _stacked_stamp(RA, DEC, _sky_map_with_source(RA, DEC), n_stamps=0)
+    other = RegisteredSource(ra=RA * u.deg, dec=DEC * u.deg, source_id="src1")
+
+    result = force_stacks(
+        [[stacked, empty], [empty, stacked]],
+        [source, other],
+        frequency="f090",
+        array="pa5",
+        fwhm=FWHM,
+    )
+
+    assert [len(r) for r in result] == [2, 2]
+    assert [m.fit_failed for m in result[0]] == [False, True]
+    assert [m.fit_failed for m in result[1]] == [True, False]
+    assert result[0][1].has_flag("forced.bad_thumbnail")
+    assert [m.source_id for m in result[1]] == ["src1", "src1"]
+
+
+def test_force_stacks_source_without_stacks_gives_empty_list(source, stacked):
+    other = RegisteredSource(ra=RA * u.deg, dec=DEC * u.deg, source_id="src1")
+
+    result = force_stacks(
+        [[stacked], []], [source, other], frequency="f090", array="pa5", fwhm=FWHM
+    )
+
+    assert [len(r) for r in result] == [1, 0]
+
+
+def test_force_stacks_rejects_thumbnail_larger_than_stamp(source, stacked):
+    with pytest.raises(ValueError, match="half-width of the stamps"):
+        force_stacks(
+            [[stacked]],
+            [source],
+            frequency="f090",
+            array="pa5",
+            fwhm=FWHM,
+            thumbnail_half_width=STAMP_RADIUS + 1 * u.arcmin,
+        )
+
+
+def test_force_stacks_accepts_thumbnail_equal_to_stamp(source, stacked):
+    max_width = stamp_half_width(stacked.flux)
+
+    ((measured,),) = force_stacks(
+        [[stacked]],
+        [source],
+        frequency="f090",
+        array="pa5",
+        fwhm=FWHM,
+        thumbnail_half_width=max_width,
+    )
+
+    assert not measured.has_flag("forced.outside_map")
+
+
+def test_force_stacks_rejects_length_mismatch(source, stacked):
+    with pytest.raises(ValueError, match="stacks has 2 entries"):
+        force_stacks(
+            [[stacked], [stacked]],
+            [source],
+            frequency="f090",
+            array="pa5",
+            fwhm=FWHM,
+        )
+
+
+@pytest.mark.parametrize("key", ["reproject_thumb", "pointing_model"])
+def test_force_stacks_rejects_reprojection_kwargs(source, stacked, key):
+    with pytest.raises(ValueError, match=key):
+        force_stacks(
+            [[stacked]],
+            [source],
+            frequency="f090",
+            array="pa5",
+            fwhm=FWHM,
+            **{key: None},
+        )

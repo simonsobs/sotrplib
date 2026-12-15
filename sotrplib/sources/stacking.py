@@ -10,6 +10,11 @@ The workflow is:
 3. A ``StackingMethod`` (e.g. ``InverseVarianceStacking``) combines the stamps
    falling in each bin, producing one ``StackedStamp`` per bin, i.e. a stacked
    light curve with associated stamps for each source.
+4. Optionally, ``force_stacks`` measures the flux of each source in each
+   ``StackedStamp`` with the forced photometry fit (``gaussian_fit``). It
+   gives one ``MeasuredSource`` for each source and time bin.
+   ``StackedStampMap`` gives a ``StackedStamp`` to the fit as a
+   ``ProcessableMap``.
 """
 
 import datetime
@@ -19,6 +24,7 @@ from dataclasses import dataclass
 import numpy as np
 import structlog
 from astropy import units as u
+from astropy.time import Time
 from pixell import enmap, reproject
 from structlog.types import FilteringBoundLogger
 
@@ -29,7 +35,8 @@ from sotrplib.maps.database import (
     MapCatDatabaseReader,
 )
 from sotrplib.maps.preprocessor import MapPreprocessor
-from sotrplib.sources.sources import RegisteredSource
+from sotrplib.sources.forced_photometry import gaussian_fit
+from sotrplib.sources.sources import MeasuredSource, RegisteredSource
 
 
 def _as_utc(time: datetime.datetime) -> datetime.datetime:
@@ -48,8 +55,8 @@ def _as_utc(time: datetime.datetime) -> datetime.datetime:
         The time as a timezone-aware UTC datetime.
     """
     if time.tzinfo is None:
-        return time.replace(tzinfo=datetime.timezone.utc)
-    return time.astimezone(datetime.timezone.utc)
+        return time.replace(tzinfo=datetime.UTC)
+    return time.astimezone(datetime.UTC)
 
 
 class TimeBinning(ABC):
@@ -241,8 +248,9 @@ class Stamps:
         Inverse variance stamps for the source.
     times : list[datetime.datetime]
         Time of each stamp at the source position (UTC). Entries may be
-        NaN if the map has no valid time at the source position; these are
-        removed by ``clean_stamps``.
+        NaN if the map has no valid time at the source position (a time
+        that is not finite, or not more than zero); these are removed by
+        ``clean_stamps``.
 
     Attributes
     ----------
@@ -474,12 +482,10 @@ class StackingMethod(ABC):
         indices = np.digitize([t.timestamp() for t in stamps.times], edges)
         stacks = []
         for i in range(1, len(edges)):
-            t_start = datetime.datetime.fromtimestamp(
-                edges[i - 1], tz=datetime.timezone.utc
-            )
-            t_end = datetime.datetime.fromtimestamp(edges[i], tz=datetime.timezone.utc)
+            t_start = datetime.datetime.fromtimestamp(edges[i - 1], tz=datetime.UTC)
+            t_end = datetime.datetime.fromtimestamp(edges[i], tz=datetime.UTC)
             t_mid = datetime.datetime.fromtimestamp(
-                (edges[i - 1] + edges[i]) / 2, tz=datetime.timezone.utc
+                (edges[i - 1] + edges[i]) / 2, tz=datetime.UTC
             )
             if not np.any(indices == i):
                 log.debug(
@@ -672,8 +678,10 @@ class Stacker:
 
         Each map is read once and released after all sources have been
         stamped. The ivar stamp is computed as ``(snr / flux)**2``, and the
-        time is the value of the map's ``time_mean`` at the source position
-        (NaN if not finite). The result is cached on the Stacker.
+        time is the value of the map's ``time_mean`` at the source position.
+        The time is NaN if it is not finite or not more than zero, for
+        example if the map does not cover the source. ``clean_stamps``
+        removes these stamps. The result is cached on the Stacker.
 
         Parameters
         ----------
@@ -739,10 +747,10 @@ class Stacker:
                     r=thumb_width.to(u.rad).value,
                 )
                 time = float(tstamp.at([0, 0]))
-                if np.isfinite(time):
-                    time = datetime.datetime.fromtimestamp(
-                        time, tz=datetime.timezone.utc
-                    )
+                # A time map is 0 where the map has no data. A time of 0 is
+                # thus a missing time, as in ProcessableMap.get_pixel_times.
+                if np.isfinite(time) and time > 0:
+                    time = datetime.datetime.fromtimestamp(time, tz=datetime.UTC)
                 else:
                     time = np.nan
 
@@ -827,3 +835,312 @@ class Stacker:
             method.stack(s, bins, log=log.bind(source_id=src.source_id))
             for src, s in zip(sources, stamps)
         ]
+
+
+class StackedStampMap(ProcessableMap):
+    """
+    A ProcessableMap that contains one StackedStamp.
+
+    Use this class to give a StackedStamp to code that needs a ProcessableMap,
+    for example ``gaussian_fit``. The map is ready when you create it:
+    ``build`` and ``finalize`` do no work.
+
+    The SNR map is ``flux * sqrt(ivar)``, thus the noise map (``flux / snr``)
+    is ``1 / sqrt(ivar)``. Each pixel of the time maps has the time of the
+    bin: ``time_first`` is ``t_start``, ``time_mean`` is ``t_mid`` and
+    ``time_last`` is ``t_end``.
+
+    The stamps from ``Stacker.stamp`` come from ``pixell.reproject.thumbnails``.
+    Thus the WCS of the stamp puts the source at RA = Dec = 0, not at the
+    position of the source on the sky. ``force_stacks`` uses this.
+
+    ``release`` removes the arrays from memory, and ``build`` cannot read them
+    again. Thus, do not call ``release`` on this map if you must use it again.
+
+    Parameters
+    ----------
+    stacked_stamp : StackedStamp
+        The stacked stamp to contain.
+    frequency : str
+        The frequency band of the maps in the stack, for example ``"f090"``.
+    array : str
+        The array of the maps in the stack, for example ``"pa5"``.
+    instrument : str, optional
+        The instrument of the maps in the stack. Default is ``"SOLAT"``.
+    flux_units : u.Unit, optional
+        The unit of the flux stamp. Default is ``u.Jy``.
+
+    Attributes
+    ----------
+    stacked_stamp : StackedStamp
+        The stacked stamp.
+    flux : enmap.ndmap
+        The stacked flux stamp.
+    snr : enmap.ndmap
+        The SNR of the stacked flux stamp, ``flux * sqrt(ivar)``.
+    weights : enmap.ndmap
+        The inverse variance of the stacked flux stamp.
+    map_resolution : u.Quantity
+        The pixel size of the stamp. The stamps from ``Stacker.stamp`` have
+        half the pixel size of the input maps.
+    """
+
+    def __init__(
+        self,
+        stacked_stamp: StackedStamp,
+        frequency: str,
+        array: str,
+        instrument: str = "SOLAT",
+        flux_units: u.Unit = u.Jy,
+    ):
+        self.stacked_stamp = stacked_stamp
+        self.flux = stacked_stamp.flux
+        self.weights = stacked_stamp.ivar
+        self.snr = np.sqrt(stacked_stamp.ivar) * stacked_stamp.flux
+
+        # Unix times are approximately 1.7e9 s. float32 keeps only 7 digits,
+        # thus the time maps must be float64 also when the stamps are float32.
+        wcs = stacked_stamp.flux.wcs
+        shape = stacked_stamp.flux.shape
+        self.time_first = enmap.full(
+            shape, wcs, stacked_stamp.t_start.timestamp(), dtype=np.float64
+        )
+        self.time_mean = enmap.full(
+            shape, wcs, stacked_stamp.t_mid.timestamp(), dtype=np.float64
+        )
+        self.time_last = enmap.full(
+            shape, wcs, stacked_stamp.t_end.timestamp(), dtype=np.float64
+        )
+
+        self.observation_start = Time(stacked_stamp.t_start, scale="utc")
+        self.observation_end = Time(stacked_stamp.t_end, scale="utc")
+        self.observation_time = Time(stacked_stamp.t_mid, scale="utc")
+        self.observation_length = self.observation_end - self.observation_start
+
+        self.frequency = frequency
+        self.array = array
+        self.instrument = instrument
+        self.flux_units = flux_units
+        self.map_resolution = u.Quantity(
+            abs(wcs.wcs.cdelt[0]), wcs.wcs.cunit[0] or u.deg
+        )
+
+        self._hits = None
+        self.finalized = True
+
+    def build(self):
+        """
+        Do nothing. The map is complete when you create it.
+        """
+
+    def finalize(self):
+        """
+        Set ``finalized`` to True. The map is complete when you create it.
+        """
+        self.finalized = True
+
+    def _compute_hits(self) -> enmap.ndmap:
+        """
+        Return the pixels that have data in the stack.
+
+        A stack has no hits map. A pixel has data if its flux is finite and
+        its ivar is more than zero.
+
+        Returns
+        -------
+        hits : enmap.ndmap
+            1 for a pixel with data, 0 for a pixel without data.
+        """
+        return (np.isfinite(self.flux) & (self.weights > 0)).astype(np.int32)
+
+    def _compute_valid_pixel_mask(self) -> enmap.ndmap:
+        """
+        Return the valid pixels. This is the same as the hits map.
+
+        Returns
+        -------
+        mask : enmap.ndmap
+            1 for a valid pixel, 0 for a pixel that is not valid.
+        """
+        return self._compute_hits()
+
+
+def stamp_half_width(stamp: enmap.ndmap) -> u.Quantity:
+    """
+    Return the largest thumbnail half-width that ``gaussian_fit`` accepts on a stamp.
+
+    The source is at the center pixel of the stamp.
+
+    Parameters
+    ----------
+    stamp : enmap.ndmap
+        The stamp.
+
+    Returns
+    -------
+    half_width : u.Quantity
+        The number of pixels from the center pixel to the nearest edge,
+        multiplied by the pixel size.
+    """
+    res = u.Quantity(abs(stamp.wcs.wcs.cdelt[0]), stamp.wcs.wcs.cunit[0] or u.deg)
+    return ((min(stamp.shape[-2:]) - 1) // 2) * res
+
+
+def force_stacks(
+    stacks: list[list[StackedStamp]],
+    sources: list[RegisteredSource],
+    frequency: str,
+    array: str,
+    fwhm: u.Quantity | None = None,
+    instrument: str = "SOLAT",
+    flux_units: u.Unit = u.Jy,
+    thumbnail_half_width: u.Quantity = 10 * u.arcmin,
+    fit_centroid: bool = False,
+    log: FilteringBoundLogger | None = None,
+    **gaussian_fit_kwargs,
+) -> list[list[MeasuredSource]]:
+    """
+    Measure the flux of each source in each stacked stamp with ``gaussian_fit``.
+
+    The function fits each stacked stamp separately. The WCS of a stamp
+    from ``Stacker.stamp`` puts the source at RA = Dec = 0. Thus the
+    function fits a copy of the source at RA = Dec = 0, and then puts the
+    catalog RA and Dec on the result. ``offset_ra`` and ``offset_dec`` of
+    the result are offsets on the sky from the catalog position.
+
+    A bin with no stamps (``n_stamps == 0``) has NaN flux. Its result has
+    the ``forced.bad_thumbnail`` flag, thus ``fit_failed`` is True. Every
+    source gets one result for each bin, thus the results stay aligned
+    with the time bins.
+
+    The observation times of each result are the times of its bin.
+
+    Parameters
+    ----------
+    stacks : list[list[StackedStamp]]
+        The output of ``Stacker.stack``: one list for each source, with one
+        StackedStamp for each time bin.
+    sources : list[RegisteredSource]
+        The sources, in the same sequence as ``stacks``. The function does
+        not change them.
+    frequency : str
+        The frequency band of the maps in the stack, for example ``"f090"``.
+    array : str
+        The array of the maps in the stack, for example ``"pa5"``.
+    fwhm : u.Quantity | None, optional
+        The FWHM of the beam. If None, ``gaussian_fit`` gets the FWHM from
+        ``frequency``, ``array`` and ``instrument``. Give a value if the
+        stack contains maps of more than one array. Default is None.
+    instrument : str, optional
+        The instrument of the maps in the stack. Default is ``"SOLAT"``.
+    flux_units : u.Unit, optional
+        The unit of the flux stamps. This is the flux unit of the maps that
+        the Stacker read. Default is ``u.Jy``.
+    thumbnail_half_width : u.Quantity, optional
+        The half-width of the thumbnail that ``gaussian_fit`` cuts from each
+        stamp. It must not be more than the half-width of the stamps. Default
+        is 10 arcmin.
+    fit_centroid : bool, optional
+        If True, fit the position and the shape of the source. If False, fit
+        only the amplitude at the source position, with the beam shape.
+        Default is False.
+    log : FilteringBoundLogger | None, optional
+        Logger to use. If None, a default logger is used.
+    **gaussian_fit_kwargs
+        Other keyword arguments for ``gaussian_fit``, for example
+        ``allowable_center_offset`` or ``goodness_of_fit_threshold``. Do not
+        give ``reproject_thumb`` or ``pointing_model``: the stamps are already
+        reprojected, and the Stacker already used the map positions.
+
+    Returns
+    -------
+    measured : list[list[MeasuredSource]]
+        One list for each source, in the same sequence as ``sources``. Each
+        list has one MeasuredSource for each StackedStamp, in time order.
+
+    Raises
+    ------
+    ValueError
+        If ``stacks`` and ``sources`` do not have the same length, if
+        ``gaussian_fit_kwargs`` contains ``reproject_thumb`` or
+        ``pointing_model``, or if ``thumbnail_half_width`` is more than
+        the half-width of the stamps.
+    """
+    log = (log or structlog.get_logger()).bind(func="force_stacks")
+
+    if len(stacks) != len(sources):
+        raise ValueError(
+            f"stacks has {len(stacks)} entries, but sources has {len(sources)}"
+        )
+    for key in ("reproject_thumb", "pointing_model"):
+        if key in gaussian_fit_kwargs:
+            raise ValueError(f"force_stacks does not accept {key}")
+
+    # All stamps of a Stacker have the same geometry, thus one check is
+    # sufficient.
+    first = next((s for source_stacks in stacks for s in source_stacks), None)
+    if first is not None:
+        max_half_width = stamp_half_width(first.flux)
+        if thumbnail_half_width > max_half_width:
+            raise ValueError(
+                f"thumbnail_half_width ({thumbnail_half_width}) is more than the "
+                f"half-width of the stamps ({max_half_width.to(u.arcmin)}). "
+                "Use a smaller thumbnail_half_width, or a larger Stacker thumb_width."
+            )
+
+    log.info(
+        "force_stacks.start",
+        n_sources=len(sources),
+        n_bins=len(stacks[0]) if stacks else 0,
+        thumbnail_half_width=thumbnail_half_width,
+        fit_centroid=fit_centroid,
+    )
+
+    measured_sources = []
+    for source, source_stacks in zip(sources, stacks):
+        # gaussian_fit changes the RA and Dec of the source that it gets, and
+        # the stamp has the source at RA = Dec = 0. Thus fit a copy.
+        centered = source.model_copy(update={"ra": 0.0 * u.deg, "dec": 0.0 * u.deg})
+        source_measured = []
+        for stacked_stamp in source_stacks:
+            if stacked_stamp.n_stamps == 0:
+                log.debug(
+                    "force_stacks.no_stamps_in_bin",
+                    source_id=source.source_id,
+                    bin_start=stacked_stamp.t_start,
+                    bin_end=stacked_stamp.t_end,
+                )
+            stacked_map = StackedStampMap(
+                stacked_stamp=stacked_stamp,
+                frequency=frequency,
+                array=array,
+                instrument=instrument,
+                flux_units=flux_units,
+            )
+            (measured,) = gaussian_fit(
+                input_map=stacked_map,
+                source_list=[centered.model_copy()],
+                fit_centroid=fit_centroid,
+                thumbnail_half_width=thumbnail_half_width,
+                fwhm=fwhm,
+                reproject_thumb=False,
+                log=log,
+                **gaussian_fit_kwargs,
+            )
+
+            measured.ra, measured.dec = source.ra, source.dec
+            if measured.crossmatches:
+                measured.crossmatches[0].ra = source.ra
+                measured.crossmatches[0].dec = source.dec
+            measured.observation_start_time = stacked_map.observation_start
+            measured.observation_mean_time = stacked_map.observation_time
+            measured.observation_end_time = stacked_map.observation_end
+            source_measured.append(measured)
+        measured_sources.append(source_measured)
+
+    log.info(
+        "force_stacks.completed",
+        n_measured=sum(len(m) for m in measured_sources),
+        n_failed=sum(m.fit_failed for ms in measured_sources for m in ms),
+    )
+    return measured_sources
