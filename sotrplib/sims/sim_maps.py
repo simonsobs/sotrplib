@@ -375,7 +375,6 @@ def inject_sources(
             dec=dec,
             flux=flux,
             source_type="simulated",
-            fit_failed=False,
             fwhm_ra=fwhm,
             fwhm_dec=fwhm,
             frequency=float(freq[1:]) * u.GHz if freq.startswith("f") else None,

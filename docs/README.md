@@ -9,6 +9,7 @@ the individual pages below for more information.
 - [Configuring the Pipeline](configuration.md)
 - [Run `sotrp` with the prefect runner](prefect.md)
 - [Map matching of transient candidates](map_matching.md)
+- [Quality flags, lightcurvedb and output filters](flags.md)
 - [Running on ACT Data](act.md)
 - Coadds of depth-1 maps:
   - [Overview](coadding/overview.md)

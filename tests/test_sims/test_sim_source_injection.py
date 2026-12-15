@@ -11,8 +11,10 @@ from sotrplib.sims import (
     sim_sources,
     source_injector,
 )
+from sotrplib.source_catalog.core import RegisteredSourceCatalog
 from sotrplib.sources.blind import BlindSearchParameters, SigmaClipBlindSearch
 from sotrplib.sources.force import TwoDGaussianFitter
+from sotrplib.sources.sources import RegisteredSource
 from sotrplib.utils.utils import get_fwhm
 
 log = get_logger()
@@ -164,60 +166,49 @@ def test_source_injection_into_map():
 
 
 def test_source_injection_forced_photometry():
-    min_flux = u.Quantity(1.0, "Jy")
-    max_flux = u.Quantity(1.1, "Jy")
-    map_sim_params = maps.SimulationParameters()
-    ## not all the way to the edge to avoid edge effects in photometry
-    left = map_sim_params.center_ra - map_sim_params.width_ra / 2.5
-    right = map_sim_params.center_ra + map_sim_params.width_ra / 2.5
-    bottom = map_sim_params.center_dec - map_sim_params.width_dec / 2.5
-    top = map_sim_params.center_dec + map_sim_params.width_dec / 2.5
-    map_sim_params.map_noise = u.Quantity(0.001, "Jy")
     start_time = Time("2025-10-01T00:00:00", format="isot", scale="utc")
-    number = 3
-
-    generator = sim_source_generators.FixedSourceGenerator(
-        min_flux=min_flux,
-        max_flux=max_flux,
-        number=number,
-        catalog_fraction=1.0,
-    )
-
-    sources, cat = generator.generate(
-        sky_box=[SkyCoord(ra=left, dec=bottom), SkyCoord(ra=right, dec=top)]
-    )
-    start_obs = start_time
-    end_obs = start_time + TimeDelta(7200, format="sec")
     base_map = maps.SimulatedMap(
-        observation_start=start_obs,
-        observation_end=end_obs,
+        observation_start=start_time,
+        observation_end=start_time + TimeDelta(7200, format="sec"),
         frequency="f090",
         array="pa5",
-        sky_box=[SkyCoord(ra=left, dec=bottom), SkyCoord(ra=right, dec=top)],
+        simulation_parameters=maps.SimulationParameters(map_noise=0.001 * u.Jy),
     )
-
     base_map.build()
     base_map.finalize()
 
+    # Keep each source isolated within its fitting thumbnail.
+    registered = [
+        RegisteredSource(
+            source_id=f"simulated-{i}", ra=ra * u.deg, dec=dec * u.deg, flux=flux * u.Jy
+        )
+        for i, (ra, dec, flux) in enumerate(
+            [(15.7, -2.03, 1.0), (16.32, -1.81, 1.05), (16.89, -1.58, 1.1)]
+        )
+    ]
+    cat = RegisteredSourceCatalog(sources=registered)
+    sources = [
+        sim_sources.FixedSimulatedSource(
+            position=SkyCoord(ra=source.ra, dec=source.dec), flux=source.flux
+        )
+        for source in registered
+    ]
     injector = source_injector.PhotutilsSourceInjector(
-        gauss_fwhm=get_fwhm(base_map.frequency)
+        gauss_fwhm=get_fwhm(base_map.frequency),
     )
     _, new_map = injector.inject(input_map=base_map, simulated_sources=sources)
     phot = TwoDGaussianFitter(mode="lmfit", thumbnail_half_width=4 * u.arcmin)
     forced_phot_results = phot.force(new_map, catalogs=[cat])
 
-    assert len(forced_phot_results) == number
-    n_valid = 0
+    assert len(forced_phot_results) == len(sources)
+    assert {res.source_id for res in forced_phot_results} == {
+        source.source_id for source in registered
+    }
     for res in forced_phot_results:
-        ## check if two sources nearby:
-        xmatch = cat.crossmatch(res.ra, res.dec, radius=3.0 * u.arcmin, method="all")
-        if len(xmatch) > 1:
-            continue
-        n_valid += 1
-        assert min_flux * 0.9 <= res.flux <= max_flux * 1.1
+        expected_flux = cat.source_by_id(res.source_id).flux
+        assert u.isclose(res.flux, expected_flux, rtol=0.1)
         assert abs(res.offset_ra.to_value(u.arcmin)) < 1.0
         assert abs(res.offset_dec.to_value(u.arcmin)) < 1.0
-    assert n_valid >= number // 2
 
 
 def test_source_injection_blind_search():

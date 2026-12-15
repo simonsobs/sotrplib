@@ -188,7 +188,9 @@ Outputs
 There is no default output. Add the outputs that you need:
 
 - `source_outputs`: the measured sources. The `output_type` is `pickle`,
-  `json`, `cutout`, `lightcurvedb` or `lightserve`.
+  `json`, `cutout`, `parquet`, `lightcurvedb` or `lightserve`. The
+  `parquet`, `lightcurvedb` and `lightserve` outputs have `flag_filter`.
+  See [Quality flags](flags.md).
 - `map_outputs`: the map fields as FITS files (`output_type: "maps"`).
 - `map_match_outputs`: the groups of the map matcher, one time for each run
   (`output_type: "json"`). See [Map matching](map_matching.md).

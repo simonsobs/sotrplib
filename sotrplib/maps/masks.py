@@ -288,6 +288,8 @@ def make_src_mask(
             dec_factor = np.cos(dec)
             ra_min = max(round(ra_pix - r / dec_factor), 0)
             ra_max = min(round(ra_pix + r / dec_factor), imap.shape[1] - 1)
+            if dec_max <= dec_min or ra_max <= ra_min: 
+                continue
             mask[dec_min:dec_max, ra_min:ra_max] = 0
 
     return mask

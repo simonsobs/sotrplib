@@ -11,7 +11,6 @@ import pytest
 from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.time import Time, TimeDelta
-from mapcat import alembic_location
 from mapcat.database import DepthOneMapTable
 from pixell import enmap
 from sqlalchemy import create_engine
@@ -217,7 +216,8 @@ def run_migration(database_path: str):
     from alembic import command
     from alembic.config import Config
 
-    alembic_cfg = Config(alembic_location)
+    alembic_cfg = Config()
+    alembic_cfg.set_main_option("script_location", "mapcat:alembic")
     database_url = f"sqlite:///{database_path}"
     alembic_cfg.set_main_option("sqlalchemy.url", database_url)
     command.upgrade(alembic_cfg, "head")

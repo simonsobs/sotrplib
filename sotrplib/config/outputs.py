@@ -3,9 +3,10 @@ from pathlib import Path
 from typing import Literal
 
 from lightcurvedb.config import Settings as LightcurveDBSettings
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from structlog.types import FilteringBoundLogger
 
+from sotrplib.flags import FlagFilter
 from sotrplib.outputs.core import (
     CutoutImageOutput,
     JSONMapMatchOutput,
@@ -67,12 +68,15 @@ class LightServeOutputConfig(OutputConfig):
     hostname: str
     token_tag: str | None = None
     identity_server: str | None = None
+    flag_filter: FlagFilter = Field(default_factory=FlagFilter)
+    "Measurements to exclude by flag. The default excludes nothing."
 
     def to_output(self, log: FilteringBoundLogger | None = None) -> SourceOutput:
         return LightServeOutput(
             hostname=self.hostname,
             token_tag=self.token_tag,
             identity_server=self.identity_server,
+            flag_filter=self.flag_filter,
             log=log,
         )
 
@@ -89,6 +93,8 @@ class LightcurveDBOutputConfig(OutputConfig):
     "The telescope of the instruments that the output creates."
     instrument: str = "latr"
     "The instrument name of the instruments that the output creates."
+    flag_filter: FlagFilter = Field(default_factory=FlagFilter)
+    "Measurements to exclude by flag. The default excludes nothing."
 
     def to_output(self, log: FilteringBoundLogger | None = None) -> SourceOutput:
         settings = LightcurveDBSettings(**(self.override_settings or {}))
@@ -98,6 +104,7 @@ class LightcurveDBOutputConfig(OutputConfig):
             create_instruments=self.create_instruments,
             telescope=self.telescope,
             instrument=self.instrument,
+            flag_filter=self.flag_filter,
             log=log,
         )
 
@@ -108,6 +115,8 @@ class ParquetOutputConfig(OutputConfig):
     output_source_candidates: bool = True
     output_transient_candidates: bool = True
     output_noise_candidates: bool = False
+    flag_filter: FlagFilter = Field(default_factory=FlagFilter)
+    "Measurements to exclude by flag. The default excludes nothing."
 
     def to_output(self, log: FilteringBoundLogger | None = None) -> ParquetOutput:
         return ParquetOutput(
@@ -115,6 +124,7 @@ class ParquetOutputConfig(OutputConfig):
             output_source_candidates=self.output_source_candidates,
             output_transient_candidates=self.output_transient_candidates,
             output_noise_candidates=self.output_noise_candidates,
+            flag_filter=self.flag_filter,
             log=log,
         )
 
