@@ -2,10 +2,12 @@
 Read maps from the map tracking database.
 """
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from datetime import timezone
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import uuid7
 from astropy import units as u
@@ -34,8 +36,6 @@ from structlog import get_logger
 from structlog.types import FilteringBoundLogger
 from uuid7 import UUID as UUID7
 
-from sotrplib.sources.sources import RegisteredSource
-
 from .core import (
     CoaddRhoAndKappaMap,
     FluxAndSNRMap,
@@ -44,6 +44,12 @@ from .core import (
     RhoAndKappaMap,
 )
 from .pointing import PointingModel
+
+# sotrplib.sources imports sotrplib.sources.stacking, which imports this
+# module. RegisteredSource is only a type annotation here, thus import it only
+# for type checks. Else, an import of this module first is a circular import.
+if TYPE_CHECKING:
+    from sotrplib.sources.sources import RegisteredSource
 
 # How build_query() selects the maps for a time window:
 #   "restrictive": all of the map is in the window.
@@ -223,9 +229,13 @@ class MapCatDatabaseReader(ABC):
                 dec_idx = dec_to_index(dec)
                 points.append((ra_idx, dec_idx))
             points = set(points)
-            query = query.join(DepthOneMapTable.depth_one_sky_coverage).where(
+            # A map has one sky coverage row for each cell that it covers. A
+            # join gives one row for each cell that contains a source, thus
+            # the same map more than one time. A subquery gives each map one time.
+            covering = select(SkyCoverageTable.map_id).where(
                 tuple_(SkyCoverageTable.x, SkyCoverageTable.y).in_(points)
             )
+            query = query.where(DepthOneMapTable.map_id.in_(covering))
         return query
 
     def map_list(self):
