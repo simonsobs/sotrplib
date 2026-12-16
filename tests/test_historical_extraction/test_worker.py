@@ -259,7 +259,7 @@ def test_historical_worker_reads_small_boxes_and_writes_canonical_source(
             flux, cutout = saved[measured.map_id]
             assert flux.source_id == cutout.source_id == source.source_id
             assert flux.time == start + timedelta(seconds=60)
-            assert flux.flux == pytest.approx(0.08, rel=0.1)
+            assert flux.flux == pytest.approx(80, rel=0.1)
             assert flux.map_photometry_key.map_type == "depth1_map"
             assert cutout.units == "Jy"
             assert min(np.shape(cutout.data)) > 1

@@ -187,8 +187,8 @@ def build_flux_measurements(
                 dec=float(dec),
                 ra_uncertainty=float(err_ra) if pd.notna(err_ra) else None,
                 dec_uncertainty=float(err_dec) if pd.notna(err_dec) else None,
-                flux=float(flux) / 1000.0,  # mJy -> Jy
-                flux_err=float(err_flux) / 1000.0,  # mJy -> Jy
+                flux=float(flux),
+                flux_err=float(err_flux),
                 extra=None,
             )
         )
