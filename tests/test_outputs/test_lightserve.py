@@ -36,4 +36,5 @@ def test_uploads_only_registered_source_ids(monkeypatch):
 
     (observation,) = uploads
     assert observation["flux_measurement"]["source_id"] == str(source_id)
+    assert observation["flux_measurement"]["flux"] == 42
     assert observation["cutout"]["source_id"] == str(source_id)

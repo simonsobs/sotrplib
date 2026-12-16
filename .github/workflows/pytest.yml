@@ -40,4 +40,4 @@ jobs:
           uv pip install -e "./lightcurvedb[map-tools,source-tools]" -e ".[dev,prefect]"
 
       - name: Run tests
-        run: pytest --cov tests
+        run: python -m pytest --cov=sotrplib tests

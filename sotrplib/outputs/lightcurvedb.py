@@ -210,12 +210,12 @@ class LightcurveDBOutput(SourceOutput):
                 else 0.0
             ),
             flux=(
-                input_measurement.flux.to_value("Jy")
+                input_measurement.flux.to_value("mJy")
                 if input_measurement.flux is not None
                 else 0.0
             ),
             flux_err=(
-                input_measurement.err_flux.to_value("Jy")
+                input_measurement.err_flux.to_value("mJy")
                 if input_measurement.err_flux is not None
                 else 0.0
             ),

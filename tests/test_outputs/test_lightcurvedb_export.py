@@ -131,7 +131,7 @@ def test_build_flux_measurements_matches_lightcurvedb_schema():
     assert len(measurements) == 3
     assert len({fm.measurement_id for fm in measurements}) == 3  # all unique
     fm = measurements[0]
-    assert fm.flux == pytest.approx(0.341740908)  # mJy -> Jy
+    assert fm.flux == pytest.approx(341.740908)
     assert str(fm.source_id) == name_to_lc_id["ACT-S J0058.5+0620"]
 
 
@@ -219,7 +219,7 @@ def test_ingest_round_trips_through_a_real_backend(tmp_path):
 
     lc, stored_cutouts = asyncio.run(run())
     assert len(lc.time) == 1
-    assert lc.flux[0] == pytest.approx(0.341740908)
+    assert lc.flux[0] == pytest.approx(341.740908)
     assert len(stored_cutouts) == 1
     assert stored_cutouts[0].measurement_id == measurements[0].measurement_id
     assert stored_cutouts[0].data == [[1.0, 2.0], [3.0, 4.0]]
@@ -259,7 +259,7 @@ def test_transient_candidate_crossmatched_to_known_source_shares_its_source(
 
     measurements = build_flux_measurements(df, name_to_lc_id)
     assert len({fm.source_id for fm in measurements}) == 1
-    assert sorted(fm.flux for fm in measurements) == pytest.approx([0.34, 0.9])
+    assert sorted(fm.flux for fm in measurements) == pytest.approx([340, 900])
 
 
 def test_uncrossmatched_transient_gets_its_own_source():

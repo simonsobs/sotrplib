@@ -66,7 +66,7 @@ def test_output_uploads_flux_measurement_with_uuid_crossmatch(
     )
 
     fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{source_id}.parquet")
-    assert sorted(fluxes["flux"]) == pytest.approx([0.021, 0.042])  # mJy -> Jy
+    assert sorted(fluxes["flux"]) == pytest.approx([21, 42])
 
 
 def test_output_links_cutout_to_correct_measurement(tmp_path, lightcurvedb_settings):
@@ -92,11 +92,9 @@ def test_output_links_cutout_to_correct_measurement(tmp_path, lightcurvedb_setti
     assert len(fluxes) == 2
 
     twenty_mjy_id = fluxes.index[
-        fluxes["flux"].apply(lambda f: f == pytest.approx(0.020))
+        fluxes["flux"].apply(lambda f: f == pytest.approx(20))
     ][0]
-    ten_mjy_id = fluxes.index[
-        fluxes["flux"].apply(lambda f: f == pytest.approx(0.010))
-    ][0]
+    ten_mjy_id = fluxes.index[fluxes["flux"].apply(lambda f: f == pytest.approx(10))][0]
 
     cutouts = pd.read_parquet(tmp_path / "cutouts" / f"{source_id}.parquet")
     assert len(cutouts) == 1
@@ -197,7 +195,7 @@ def test_output_creates_unregistered_source_when_upsert_enabled(
     assert len(fluxes) == 1
     assert fluxes.iloc[0]["ra"] == pytest.approx(candidate.ra.to_value("deg"))
     assert fluxes.iloc[0]["dec"] == pytest.approx(candidate.dec.to_value("deg"))
-    assert fluxes.iloc[0]["flux"] == pytest.approx(0.042)
+    assert fluxes.iloc[0]["flux"] == pytest.approx(42)
 
 
 @pytest.mark.parametrize("empty_source_table_exists", [False, True])
@@ -251,10 +249,10 @@ def test_output_uses_measurement_frequency_and_array(tmp_path, lightcurvedb_sett
 
     fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{source_id}.parquet")
     by_flux = {round(row["flux"], 6): row for _, row in fluxes.iterrows()}
-    assert by_flux[0.01]["frequency"] == 150
-    assert by_flux[0.01]["module"] == "i3"
-    assert by_flux[0.02]["frequency"] == 280
-    assert by_flux[0.02]["module"] == "c1"
+    assert by_flux[10]["frequency"] == 150
+    assert by_flux[10]["module"] == "i3"
+    assert by_flux[20]["frequency"] == 280
+    assert by_flux[20]["module"] == "c1"
 
     cutouts = pd.read_parquet(tmp_path / "cutouts" / f"{source_id}.parquet")
     assert sorted(zip(cutouts["frequency"], cutouts["module"])) == [
@@ -283,7 +281,7 @@ def test_output_skips_measurement_without_array(tmp_path, lightcurvedb_settings)
 
     fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{source_id}.parquet")
     assert len(fluxes) == 1
-    assert fluxes.iloc[0]["flux"] == pytest.approx(0.010)
+    assert fluxes.iloc[0]["flux"] == pytest.approx(10)
 
 
 def test_output_wraps_ra_to_lightcurvedb_range(tmp_path, lightcurvedb_settings):
@@ -392,7 +390,7 @@ def test_output_writes_flags_and_applies_flag_filter(tmp_path, lightcurvedb_sett
 
     fluxes = pd.read_parquet(tmp_path / "fluxes" / f"{source_id}.parquet")
     assert len(fluxes) == 1
-    assert fluxes.iloc[0]["flux"] == pytest.approx(0.010)
+    assert fluxes.iloc[0]["flux"] == pytest.approx(10)
     assert list(fluxes.iloc[0]["extra"]["flags"]) == ["forced.wide_fit"]
     assert fluxes.iloc[0]["flags"] == 0  # wide_fit is WARNING: no bit
     assert fluxes.iloc[0]["flag_overrides"] == 0

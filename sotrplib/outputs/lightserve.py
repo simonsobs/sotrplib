@@ -109,9 +109,9 @@ class LightServeOutput(SourceOutput):
                     if source.err_dec is not None
                     else 0.0
                 ),
-                flux=source.flux.to_value("Jy") if source.flux is not None else 0.0,
+                flux=source.flux.to_value("mJy") if source.flux is not None else 0.0,
                 flux_err=(
-                    source.err_flux.to_value("Jy")
+                    source.err_flux.to_value("mJy")
                     if source.err_flux is not None
                     else 0.0
                 ),
